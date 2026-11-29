@@ -40,4 +40,18 @@ describe("/healthz liveness route", () => {
     assert.match(tree, /import \{ Route as HealthzRouteImport \} from '\.\/routes\/healthz'/);
     assert.match(tree, /'\/healthz': typeof HealthzRoute/);
   });
+
+  it("discloses the sanitized database admission block without secrets", async () => {
+    const response = healthResponse();
+    const body = await response.json();
+    const db = body.database;
+    assert.equal(db.schema, "szl.frontier.db-status/v1");
+    assert.ok(db.source === "neon" || db.source === "pglite");
+    assert.equal(typeof db.ok, "boolean");
+    assert.equal(typeof db.reason, "string");
+    assert.ok(db.error === null || typeof db.error === "string");
+    assert.equal(typeof db.ephemeralInProduction, "boolean");
+    assert.equal("url" in db, false);
+    assert.doesNotMatch(JSON.stringify(db), /postgres(ql)?:\/\//);
+  });
 });

@@ -1,5 +1,7 @@
 /** Reconciled owner identity. Not a live Git observation by itself. */
 
+import { dbStatusPayload } from "./db-status.ts";
+
 export type HeadClass = "MODELED" | "REACHABLE" | "UNAVAILABLE";
 export type HeadMatch = "MATCH" | "DRIFT" | "UNAVAILABLE";
 
@@ -195,6 +197,7 @@ export function healthPayload() {
     productionDisposition: SOURCE.productionDisposition,
     productionAuthorization: false,
     runtimeVerified: false,
+    database: dbStatusPayload(),
     checkedAt: new Date().toISOString(),
     note: "Process is up. Health is not readiness, task quality, or production authorization.",
   };
