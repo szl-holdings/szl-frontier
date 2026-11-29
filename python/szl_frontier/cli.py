@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Sequence
@@ -25,6 +26,12 @@ from .state import NotificationLedger
 from .watch_materiality import ALERTABLE, WatchError, material_delta
 
 CLASSIFIED_LEDGER_SCHEMA = "szl.frontier.watch-classified-ledger.v1"
+
+# One bounded retry for transient primary-source failures. A source that fails
+# every attempt is still recorded as an error, so --require-complete keeps its
+# fail-closed guarantee.
+WATCH_SOURCE_RETRY_ATTEMPTS = 2
+WATCH_SOURCE_RETRY_DELAY_SECONDS = 1.5
 
 
 def _empty_classified_ledger() -> dict[str, Any]:
@@ -340,23 +347,34 @@ def run(argv: Sequence[str] | None = None) -> int:
         source_results: list[dict[str, Any]] = []
         successful = 0
         for release in selected:
-            try:
-                assessment = engine.assess(release.id, live=True)
-                successful += 1
-            except FrontierError as exc:
-                failure = {
-                    "id": release.id,
-                    "source": release.artifact_source,
-                    "error": str(exc),
-                }
-                errors.append(failure)
-                source_results.append({**failure, "status": "error"})
+            attempts = 0
+            assessment = None
+            while attempts < WATCH_SOURCE_RETRY_ATTEMPTS:
+                attempts += 1
+                try:
+                    assessment = engine.assess(release.id, live=True)
+                    successful += 1
+                    break
+                except FrontierError as exc:
+                    if attempts < WATCH_SOURCE_RETRY_ATTEMPTS:
+                        time.sleep(WATCH_SOURCE_RETRY_DELAY_SECONDS)
+                        continue
+                    failure = {
+                        "id": release.id,
+                        "source": release.artifact_source,
+                        "error": str(exc),
+                        "attempts": attempts,
+                    }
+                    errors.append(failure)
+                    source_results.append({**failure, "status": "error"})
+            if assessment is None:
                 continue
             source_results.append(
                 {
                     "id": release.id,
                     "source": release.artifact_source,
                     "status": "ok",
+                    "attempts": attempts,
                     "snapshot": (
                         assessment.snapshot.as_mapping()
                         if assessment.snapshot
