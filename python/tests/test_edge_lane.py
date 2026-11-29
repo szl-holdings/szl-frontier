@@ -150,6 +150,43 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(len(report["errors"]), 1)
         self.assertNotIn("fixture outage", json.dumps(report))
 
+    def test_transient_failure_is_recovered_by_one_bounded_retry(self):
+        calls = {"count": 0}
+
+        def fetch(kind, repo, revision):
+            if repo == MODEL_ID:
+                calls["count"] += 1
+                if calls["count"] == 1:
+                    raise OSError("fixture transient outage")
+            pin = next(a[2] for a in ARTIFACTS if a[1] == repo)
+            return metadata(repo, pin)
+
+        with patch("szl_frontier.edge_lane.time.sleep") as slept:
+            report = scan(fetch)
+        self.assertEqual(report["successfulSources"], 3)
+        self.assertEqual(report["errors"], [])
+        row = next(r for r in report["sourceResults"] if r["repoId"] == MODEL_ID)
+        self.assertEqual(row["status"], "ok")
+        self.assertEqual(row["attempts"], 2)
+        slept.assert_called()
+        self.assertNotIn("fixture transient outage", json.dumps(report))
+
+    def test_persistent_failure_fails_closed_after_bounded_retry(self):
+        def fetch(kind, repo, revision):
+            if repo == MODEL_ID:
+                raise OSError("fixture outage")
+            pin = next(a[2] for a in ARTIFACTS if a[1] == repo)
+            return metadata(repo, pin)
+
+        with patch("szl_frontier.edge_lane.time.sleep") as slept:
+            report = scan(fetch)
+        self.assertEqual(report["successfulSources"], 2)
+        error_row = next(r for r in report["sourceResults"] if r["repoId"] == MODEL_ID)
+        self.assertEqual(error_row["status"], "error")
+        self.assertEqual(error_row["attempts"], 2)
+        self.assertEqual(report["errors"][0]["attempts"], 2)
+        slept.assert_called()
+
     def test_wrong_pin_is_incomplete_not_clean(self):
         report = scan(lambda kind, repo, rev: metadata(repo, "a" * 40))
         self.assertEqual(report["successfulSources"], 0)
