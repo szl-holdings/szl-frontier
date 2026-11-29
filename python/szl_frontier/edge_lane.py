@@ -11,6 +11,7 @@ import argparse
 import hashlib
 import json
 import re
+import time
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Mapping
@@ -21,6 +22,27 @@ SOURCE_REPOSITORY = "szl-holdings/szl-frontier"
 MODEL_ID = "openbmb/MiniCPM5-2B"
 MODEL_REVISION = "3497c460c89e00520c3cfa2e73f49ab7647f1177"
 MAX_BYTES = 8 * 1024 * 1024
+
+# One bounded retry for transient primary-source transport failures. A source
+# that fails every attempt is still recorded as an error, so --require-complete
+# keeps its fail-closed guarantee.
+EDGE_SOURCE_RETRY_ATTEMPTS = 2
+EDGE_SOURCE_RETRY_DELAY_SECONDS = 1.5
+
+
+def _with_bounded_source_retry(operation: "Callable[[], Any]") -> tuple[Any, int]:
+    """Run one bounded retry of a read-only primary-source observation."""
+    last: BaseException | None = None
+    for attempt in range(1, EDGE_SOURCE_RETRY_ATTEMPTS + 1):
+        try:
+            return operation(), attempt
+        except Exception as exc:  # transient provider failures get one retry
+            last = exc
+            if attempt < EDGE_SOURCE_RETRY_ATTEMPTS:
+                time.sleep(EDGE_SOURCE_RETRY_DELAY_SECONDS)
+    assert last is not None
+    raise last
+
 ARTIFACTS = (
     ("model", MODEL_ID, MODEL_REVISION, "compact-agent-model", ("szl-nemo", "szl-serve", "szl-forge"),
      "Qualify a local proposal-only agent against the admitted baseline; do not replace the frontier reasoning tier."),
@@ -234,14 +256,16 @@ def scan(fetch: Callable[[str, str, str], Mapping[str, Any]] | None = None) -> d
         "errors": [], "materialCandidates": [], "productionPromotion": False}
     for kind, repo, revision, _, _, reason in ARTIFACTS:
         try:
-            baseline, current = fetch(kind, repo, revision), fetch(kind, repo, "main")
+            (baseline, current), attempts = _with_bounded_source_retry(
+                lambda: (fetch(kind, repo, revision), fetch(kind, repo, "main"))
+            )
             if baseline.get("sha") != revision:
                 raise EdgeError("baseline revision mismatch")
             before, after = material_identity(baseline, repo), material_identity(current, repo)
             changed = before != after
             result["sourceResults"].append({"status": "ok", "repoId": repo, "baselineRevision": revision,
                 "observedRevision": current["sha"], "baselineFingerprint": before,
-                "artifactFingerprint": after, "materialChange": changed})
+                "artifactFingerprint": after, "materialChange": changed, "attempts": attempts})
             result["successfulSources"] += 1
             if changed:
                 result["materialCandidates"].append({"id": release_id(repo), "title": "P1: " + repo.split("/")[1],
@@ -252,8 +276,8 @@ def scan(fetch: Callable[[str, str, str], Mapping[str, Any]] | None = None) -> d
                                 "Evaluate only; no weight download, training, tool execution, or production promotion."]})
         except Exception as exc:  # One inaccessible source must not conceal the other outcomes.
             # Avoid copying arbitrary upstream response text into public evidence.
-            result["errors"].append({"repoId": repo, "errorType": type(exc).__name__, "message": "primary-source comparison incomplete"})
-            result["sourceResults"].append({"status": "error", "repoId": repo})
+            result["errors"].append({"repoId": repo, "errorType": type(exc).__name__, "message": "primary-source comparison incomplete", "attempts": EDGE_SOURCE_RETRY_ATTEMPTS})
+            result["sourceResults"].append({"status": "error", "repoId": repo, "attempts": EDGE_SOURCE_RETRY_ATTEMPTS})
     return result
 
 

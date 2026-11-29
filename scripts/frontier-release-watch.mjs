@@ -19,6 +19,30 @@ import {
 const HF_ORIGIN = "https://huggingface.co";
 const DEFAULT_TIMEOUT_MS = 20_000;
 const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
+// One bounded retry for transient primary-source transport failures. A source
+// that fails every attempt is still recorded as an error, so complete
+// primary-source coverage remains a fail-closed guarantee.
+const SOURCE_RETRY_ATTEMPTS = 2;
+const SOURCE_RETRY_DELAY_MS = 1500;
+
+async function withBoundedSourceRetry(operation, retryDelayMs) {
+  let lastError;
+  for (let attempt = 1; attempt <= SOURCE_RETRY_ATTEMPTS; attempt += 1) {
+    try {
+      const value = await operation();
+      return { value, attempts: attempt };
+    } catch (error) {
+      lastError = error;
+      if (attempt < SOURCE_RETRY_ATTEMPTS && retryDelayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+      }
+    }
+  }
+  throw Object.assign(
+    lastError instanceof Error ? lastError : new Error(String(lastError)),
+    { attempts: SOURCE_RETRY_ATTEMPTS },
+  );
+}
 const RELEASE_WORDS = [
   "release", "released", "introducing", "announce", "announcing", "available now",
   "open weights", "checkpoint", "inference", "serving", "runtime", "framework",
@@ -515,6 +539,7 @@ export async function runWatch({
   fetchImpl = fetch,
   live = false,
   classifiedLedger = emptyClassifiedLedger(),
+  retryDelayMs = SOURCE_RETRY_DELAY_MS,
 } = {}) {
   const evaluatedThrough = new Date().toISOString();
   const sourceResults = [];
@@ -531,7 +556,10 @@ export async function runWatch({
     }
     const seeded = seedReleaseFromLedger(release, ledger);
     try {
-      const snapshot = await probeRelease(seeded, fetchImpl);
+      const { value: snapshot, attempts } = await withBoundedSourceRetry(
+        () => probeRelease(seeded, fetchImpl),
+        retryDelayMs,
+      );
       const candidate = catalogCandidate(seeded, snapshot);
       const row = ledgerRowFromSnapshot(seeded, snapshot, evaluatedThrough);
       if (row) nextLedger.assets[release.id] = row;
@@ -541,6 +569,7 @@ export async function runWatch({
         source: release.artifactSource,
         snapshot,
         classifiedDelta: candidate.classifiedDelta ?? null,
+        attempts,
       });
       if (candidate.material) candidates.push(candidate);
     } catch (error) {
@@ -548,22 +577,26 @@ export async function runWatch({
         id: release.id,
         source: release.artifactSource,
         error: error instanceof Error ? error.message : String(error),
+        attempts: error.attempts ?? SOURCE_RETRY_ATTEMPTS,
       });
     }
   }
 
   if (live) {
     try {
-      const feed = await fetchBounded(`${HF_ORIGIN}/blog/feed.xml`, {
-        fetchImpl,
-        accept: "application/rss+xml, application/xml, text/xml",
-      });
-      const items = parseHuggingFaceFeed(feed);
+      const { value: items, attempts } = await withBoundedSourceRetry(async () => {
+        const feed = await fetchBounded(`${HF_ORIGIN}/blog/feed.xml`, {
+          fetchImpl,
+          accept: "application/rss+xml, application/xml, text/xml",
+        });
+        return parseHuggingFaceFeed(feed);
+      }, retryDelayMs);
       sourceResults.push({
         id: "hugging-face-blog-feed",
         status: "ok",
         source: `${HF_ORIGIN}/blog/feed.xml`,
         itemCount: items.length,
+        attempts,
       });
       for (const item of items) {
         const candidate = feedCandidate(item);
@@ -574,6 +607,7 @@ export async function runWatch({
         id: "hugging-face-blog-feed",
         source: `${HF_ORIGIN}/blog/feed.xml`,
         error: error instanceof Error ? error.message : String(error),
+        attempts: error.attempts ?? SOURCE_RETRY_ATTEMPTS,
       });
     }
   }

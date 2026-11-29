@@ -316,6 +316,57 @@ describe("frontier release watch", () => {
     assert.equal(report.productionPromotion, false);
   });
 
+  it("recovers a transient source failure with one bounded retry", async () => {
+    const failedOnce = new Set();
+    const fetchImpl = async (input) => {
+      const url = new URL(input);
+      let body;
+      if (url.pathname === "/blog/feed.xml") body = "<rss><channel></channel></rss>";
+      else if (url.pathname.startsWith("/blog/")) body = "<html><main>synthetic article</main></html>";
+      else if (url.pathname === "/api/models") {
+        if (!failedOnce.has("inventory")) {
+          failedOnce.add("inventory");
+          return new Response("upstream unavailable", { status: 503 });
+        }
+        body = "[]";
+      } else {
+        if (!failedOnce.has(url.pathname)) {
+          failedOnce.add(url.pathname);
+          return new Response("upstream unavailable", { status: 503 });
+        }
+        body = JSON.stringify({ sha: "a".repeat(40), siblings: [], cardData: { license: "apache-2.0" } });
+      }
+      return new Response(body, { status: 200 });
+    };
+    const report = await runWatch({ live: true, fetchImpl, retryDelayMs: 0 });
+    assert.equal(hasCompleteSourceCoverage(report), true);
+    const retried = report.sourceResults.filter((row) => row.attempts === 2);
+    assert.ok(retried.length > 0, "at least one source must be recovered by the bounded retry");
+    for (const row of report.sourceResults) {
+      assert.ok(Number.isInteger(row.attempts) && row.attempts >= 1 && row.attempts <= 2);
+    }
+    assert.equal(report.productionPromotion, false);
+  });
+
+  it("still fails closed when a source fails every bounded attempt", async () => {
+    const fetchImpl = async (input) => {
+      const url = new URL(input);
+      let body;
+      if (url.pathname === "/blog/feed.xml") body = "<rss><channel></channel></rss>";
+      else if (url.pathname.startsWith("/blog/")) body = "<html><main>synthetic article</main></html>";
+      else if (url.pathname === "/api/models") return new Response("upstream unavailable", { status: 503 });
+      else body = JSON.stringify({ sha: "a".repeat(40), siblings: [], cardData: { license: "apache-2.0" } });
+      return new Response(body, { status: 200 });
+    };
+    const report = await runWatch({ live: true, fetchImpl, retryDelayMs: 0 });
+    assert.equal(hasCompleteSourceCoverage(report), false);
+    assert.equal(report.errors.length, 1);
+    assert.equal(report.errors[0].attempts, 2);
+    const failedRow = report.sourceResults.find((row) => row.id === report.errors[0].id);
+    assert.equal(failedRow, undefined);
+    assert.equal(report.productionPromotion, false);
+  });
+
   it("requires a sealed production authorization receipt before promotion", () => {
     const release = {
       maturity: "released",
