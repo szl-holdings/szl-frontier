@@ -126,10 +126,21 @@ def qualify(
         )
 
     database = body.get("database") if isinstance(body.get("database"), dict) else None
+    # Fail-closed on shape, not just presence (advisory review point): a
+    # block with missing or wrongly typed fields is not a valid signal and
+    # must never be defaulted into a PASS.
+    well_typed = (
+        database is not None
+        and isinstance(database.get("source"), str)
+        and isinstance(database.get("ok"), bool)
+        and isinstance(database.get("ephemeralInProduction"), bool)
+    )
     if not check(
         "db_signal",
-        database is not None,
-        "health payload carries the sanitized database status block",
+        well_typed,
+        "health payload carries a well-typed sanitized database status block "
+        "(source: str, ok: bool, ephemeralInProduction: bool); missing or "
+        "wrongly typed fields are refused, not defaulted",
     ):
         return VERDICT_FAIL, REASON_NO_DB_SIGNAL, checks
 
@@ -159,6 +170,30 @@ def qualify(
         return VERDICT_FAIL, REASON_EPHEMERAL_IN_PRODUCTION, checks
 
     return VERDICT_PASS, "current runtime qualified on persistent PostgreSQL", checks
+
+
+def probe_runtime_revision(
+    origin: str,
+    timeout: float,
+    fetch: Callable[[str, float], tuple[Optional[int], Optional[bytes]]],
+) -> Optional[str]:
+    """Best-effort, non-gating disclosure of the runtime revision identity.
+
+    Stage 2 binds the qualification to the revision it probed; stage 1
+    records it so every receipt stays auditable against the exact runtime
+    that answered. Disclosure must never gate or crash the preflight.
+    """
+    try:
+        status, raw = fetch(f"{origin}/deployment.json", timeout)
+        if status != 200 or raw is None:
+            return None
+        payload = json.loads(raw.decode("utf-8"))
+        if not isinstance(payload, dict):
+            return None
+        revision = payload.get("source_revision")
+        return revision if isinstance(revision, str) and revision else None
+    except Exception:  # noqa: BLE001 - disclosure must never gate or crash
+        return None
 
 
 def build_receipt(
@@ -214,6 +249,7 @@ def main(
     verdict, reason, checks = qualify(status, body)
     receipt = build_receipt(args.origin, verdict, reason, checks, args.override)
     receipt["probe_detail"] = detail
+    receipt["runtime_revision"] = probe_runtime_revision(args.origin, args.timeout, fetch)
     receipt["wall_s"] = round(time.monotonic() - started, 3)
 
     with open(args.receipt, "w", encoding="utf-8") as stream:

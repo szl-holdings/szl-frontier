@@ -122,6 +122,43 @@ class PreflightQualificationTests(unittest.TestCase):
         self.assertTrue(receipt["override"])
         self.assertIn("owner-gated override", receipt["override_note"])
 
+    def test_missing_or_mistyped_db_fields_are_refused(self):
+        # Advisory review point: a spoofed or partial block must be refused,
+        # never defaulted into a PASS. Missing ephemeralInProduction, or ok
+        # typed as a string, are both NO_DB_SIGNAL.
+        missing = dict(NEON_OK)
+        del missing["ephemeralInProduction"]
+        code, receipt = self.run_main(lambda url, timeout: _health(missing))
+        self.assertEqual(code, 1)
+        self.assertEqual(receipt["reason"], "NO_DB_SIGNAL")
+
+        mistyped = dict(NEON_OK, ok="true")
+        code, receipt = self.run_main(lambda url, timeout: _health(mistyped))
+        self.assertEqual(code, 1)
+        self.assertEqual(receipt["reason"], "NO_DB_SIGNAL")
+
+    def test_receipt_discloses_the_runtime_revision_it_probed(self):
+        revision = "ab283c65aeadd991d6e95f354c8815c163a3a0ca"
+
+        def fetch(url, timeout):
+            if url.endswith("/deployment.json"):
+                return 200, json.dumps({"source_revision": revision}).encode("utf-8")
+            return _health(dict(NEON_OK))
+
+        code, receipt = self.run_main(fetch)
+        self.assertEqual(code, 0)
+        self.assertEqual(receipt["runtime_revision"], revision)
+
+    def test_runtime_revision_disclosure_is_best_effort(self):
+        def fetch(url, timeout):
+            if url.endswith("/deployment.json"):
+                return 404, b"not found"
+            return _health(dict(NEON_OK))
+
+        code, receipt = self.run_main(fetch)
+        self.assertEqual(code, 0)
+        self.assertIsNone(receipt["runtime_revision"])
+
     def test_receipt_carries_no_credential_material(self):
         secret_url = "postgresql://user:supersecret@db.example:5432/prod"
         database = {**NEON_OK, "reason": "DATABASE_URL set"}
