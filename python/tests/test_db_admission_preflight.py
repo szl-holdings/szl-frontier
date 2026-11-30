@@ -58,6 +58,20 @@ class PreflightQualificationTests(unittest.TestCase):
         self.assertFalse(receipt["override"])
         self.assertEqual(receipt["schema"], "szl.frontier.db-admission-preflight/v1")
 
+    def test_receipt_parent_directory_is_created(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            receipt_path = Path(tmp) / "hf-write-receipt" / "db-preflight.json"
+            code = db_admission_preflight.main(
+                ["--origin", "https://example.test",
+                 "--receipt", str(receipt_path)],
+                fetch=lambda url, timeout: _health(dict(NEON_OK)),
+            )
+            self.assertEqual(code, 0)
+            receipt = json.loads(
+                receipt_path.read_text(encoding="utf-8"))
+            self.assertEqual(receipt["verdict"], "PASS")
+            self.assertEqual(receipt["publish_gate"], "ALLOWED")
+
     def test_down_runtime_is_refused(self):
         def fetch(url, timeout):
             raise OSError("connection refused")

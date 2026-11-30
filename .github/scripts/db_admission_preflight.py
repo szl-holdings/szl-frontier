@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 import urllib.error
@@ -252,6 +253,8 @@ def main(
     receipt["runtime_revision"] = probe_runtime_revision(args.origin, args.timeout, fetch)
     receipt["wall_s"] = round(time.monotonic() - started, 3)
 
+    receipt_dir = os.path.dirname(os.path.abspath(args.receipt))
+    os.makedirs(receipt_dir, exist_ok=True)
     with open(args.receipt, "w", encoding="utf-8") as stream:
         json.dump(receipt, stream, indent=2, sort_keys=True)
         stream.write("\n")
