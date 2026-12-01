@@ -8,16 +8,16 @@ const root = resolve(import.meta.dirname, "..");
 const projection = JSON.parse(readFileSync(resolve(root, "public/szl/PROJECTION.json"), "utf8"));
 const exactAssets = {
   "public/favicon.svg": "6e2dc7c9794dc452fbccb44ffadbd168c2584361904e8bcaeba542427d9e1a3a",
-  "public/szl/szl-tokens.css": "81f7c9baeef0b435e6e3f9d0c4e0d70e40fa17df5d1f30697f623cd3ef5f8eab",
-  "public/szl/SOURCE.json": "967a77235227f1d75852fb61873e46336e67403cbc0e7e12b141e31c83fbd93d",
+  "public/szl/szl-tokens.css": "94925165c9c80831cc67d6ea405ea468ab2aff57ef8474863b7431ca8391a57a",
+  "public/szl/SOURCE.json": "b243c96a93ab5b78e8093ae08e098ce051c8f61b6e45b90a9ebdce32fba36924",
   "public/szl/szl-icon-32.svg": "6e2b7d72a3af3d9602b79de41df0194ede6496a9661f057108ec224c0efc92e6",
   "public/__grok/icon-180.png": "ddeb873e960f14c41078d82cad4f7bb5a40dca555867ac3c3fb869ce46bbef6c",
 };
 
 test("native assets are the exact admitted bytes, with an explicit subset projection", () => {
   assert.equal(projection.repository, "https://github.com/szl-holdings/szl-brand");
-  assert.equal(projection.bundle_revision, "4309f6fce89179331b0b3ed8c99494e76c5be256");
-  assert.equal(projection.qualified_token_source_revision, "27d12e77fc0f9f1a0e5fae8b34adf2380d51d070");
+  assert.equal(projection.bundle_revision, "218476fd5eb54393eefbc153e5223c0f73194495");
+  assert.equal(projection.qualified_token_source_revision, "90b1048c920ee54c35aa85cce96f9f4e06e85839");
   assert.deepEqual(projection.assets.map((a) => a.installed_path).sort(), Object.keys(exactAssets).sort());
   assert.match(projection.qualification, /Unsigned projection metadata/);
   for (const asset of projection.assets) {
@@ -41,7 +41,7 @@ test("native assets are the exact admitted bytes, with an explicit subset projec
 
 test("the shell loads native tokens after Tailwind defaults and retains the checked auth/PWA contracts", () => {
   const rootSource = readFileSync(resolve(root, "src/routes/__root.tsx"), "utf8");
-  assert.ok(rootSource.indexOf('/szl/szl-tokens.css?v=81f7c9baeef0') > rootSource.indexOf('href: appCss'));
+  assert.ok(rootSource.indexOf('/szl/szl-tokens.css?v=94925165c9c8') > rootSource.indexOf('href: appCss'));
   assert.match(rootSource, /<AuthProvider>/);
   assert.match(rootSource, /<PreviewHostBridge \/>/);
   assert.match(rootSource, /href: "\/__grok\/manifest.webmanifest"/);
