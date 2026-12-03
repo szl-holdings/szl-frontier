@@ -17,6 +17,7 @@ import { Route as FrontierRouteImport } from './routes/frontier'
 import { Route as GatesRouteImport } from './routes/gates'
 import { Route as HarborRouteImport } from './routes/harbor'
 import { Route as HealthzRouteImport } from './routes/healthz'
+import { Route as ReadyzRouteImport } from './routes/readyz'
 import { Route as IngestRouteImport } from './routes/ingest'
 import { Route as IntelRouteImport } from './routes/intel'
 import { Route as MemoryRouteImport } from './routes/memory'
@@ -77,6 +78,11 @@ const HarborRoute = HarborRouteImport.update({
 const HealthzRoute = HealthzRouteImport.update({
   id: '/healthz',
   path: '/healthz',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ReadyzRoute = ReadyzRouteImport.update({
+  id: '/readyz',
+  path: '/readyz',
   getParentRoute: () => rootRouteImport,
 } as any)
 const IngestRoute = IngestRouteImport.update({
@@ -194,6 +200,7 @@ export interface FileRoutesByFullPath {
   '/gates': typeof GatesRoute
   '/harbor': typeof HarborRoute
   '/healthz': typeof HealthzRoute
+  '/readyz': typeof ReadyzRoute
   '/ingest': typeof IngestRoute
   '/intel': typeof IntelRoute
   '/memory': typeof MemoryRoute
@@ -290,6 +297,7 @@ export interface FileRouteTypes {
     | '/gates'
     | '/harbor'
     | '/healthz'
+    | '/readyz'
     | '/ingest'
     | '/intel'
     | '/memory'
@@ -384,6 +392,7 @@ export interface RootRouteChildren {
   GatesRoute: typeof GatesRoute
   HarborRoute: typeof HarborRoute
   HealthzRoute: typeof HealthzRoute
+  ReadyzRoute: typeof ReadyzRoute
   IngestRoute: typeof IngestRoute
   IntelRoute: typeof IntelRoute
   MemoryRoute: typeof MemoryRoute
@@ -624,6 +633,7 @@ const rootRouteChildren: RootRouteChildren = {
   GatesRoute: GatesRoute,
   HarborRoute: HarborRoute,
   HealthzRoute: HealthzRoute,
+  ReadyzRoute: ReadyzRoute,
   IngestRoute: IngestRoute,
   IntelRoute: IntelRoute,
   MemoryRoute: MemoryRoute,
