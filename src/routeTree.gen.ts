@@ -232,6 +232,7 @@ export interface FileRoutesByTo {
   '/gates': typeof GatesRoute
   '/harbor': typeof HarborRoute
   '/healthz': typeof HealthzRoute
+  '/readyz': typeof ReadyzRoute
   '/ingest': typeof IngestRoute
   '/intel': typeof IntelRoute
   '/memory': typeof MemoryRoute
@@ -264,6 +265,7 @@ export interface FileRoutesById {
   '/gates': typeof GatesRoute
   '/harbor': typeof HarborRoute
   '/healthz': typeof HealthzRoute
+  '/readyz': typeof ReadyzRoute
   '/ingest': typeof IngestRoute
   '/intel': typeof IntelRoute
   '/memory': typeof MemoryRoute
@@ -329,6 +331,7 @@ export interface FileRouteTypes {
     | '/gates'
     | '/harbor'
     | '/healthz'
+    | '/readyz'
     | '/ingest'
     | '/intel'
     | '/memory'
@@ -360,6 +363,7 @@ export interface FileRouteTypes {
     | '/gates'
     | '/harbor'
     | '/healthz'
+    | '/readyz'
     | '/ingest'
     | '/intel'
     | '/memory'
@@ -472,6 +476,13 @@ declare module '@tanstack/react-router' {
       path: '/healthz'
       fullPath: '/healthz'
       preLoaderRoute: typeof HealthzRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/readyz': {
+      id: '/readyz'
+      path: '/readyz'
+      fullPath: '/readyz'
+      preLoaderRoute: typeof ReadyzRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/ingest': {
