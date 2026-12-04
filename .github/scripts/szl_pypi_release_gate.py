@@ -17,13 +17,16 @@ only in the separate `publish` job through Trusted Publishing (OIDC).
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
+import io
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tomllib
 import urllib.error
 import urllib.request
@@ -51,6 +54,35 @@ def fail(msg: str) -> None:
 
 def warn(msg: str) -> None:
     print(f"::warning::{msg}", flush=True)
+
+
+def normalize_sdist_gzip(path: Path) -> None:
+    """Make setuptools' sdist tar and gzip metadata reproducible."""
+    source_epoch = int(os.environ.get("SOURCE_DATE_EPOCH", "0"))
+    tmp = path.with_name(path.name + ".normalized")
+    tar_bytes = io.BytesIO()
+    with tarfile.open(fileobj=tar_bytes, mode="w", format=tarfile.PAX_FORMAT) as out:
+        with tarfile.open(path, mode="r:gz") as source:
+            for member in source.getmembers():
+                member.mtime = source_epoch
+                member.uid = 0
+                member.gid = 0
+                member.uname = ""
+                member.gname = ""
+                member.pax_headers = {}
+                payload = source.extractfile(member) if member.isfile() else None
+                out.addfile(member, payload)
+                if payload is not None:
+                    payload.close()
+    with open(tmp, "wb") as raw:
+        with gzip.GzipFile(
+            filename=path.name[:-3],
+            mode="wb",
+            fileobj=raw,
+            mtime=source_epoch,
+        ) as gz:
+            gz.write(tar_bytes.getvalue())
+    tmp.replace(path)
 
 
 def parse_packages(spec: str) -> list[dict]:
@@ -125,6 +157,8 @@ def gate_package(pkg: dict, repo: str, event: str, ref_type: str, ref_name: str,
     sdists = [f for f in files if f.name.endswith(".tar.gz")]
     if len(wheels) != 1 or len(sdists) != 1:
         fail(f"{pkg['name']}: expected exactly one wheel and one sdist, got {[f.name for f in files]}")
+    normalize_sdist_gzip(sdists[0])
+    files = sorted(stage.iterdir())
     sh([sys.executable, "-m", "twine", "check", "--strict", *[str(f) for f in files]])
 
     meta = read_metadata(wheels[0])

@@ -53,7 +53,7 @@
     },
     "readoutContractReference": {
       "path": "frontier/waves/2026-09-11-workspace-readout-receipt-contract.json",
-      "pinnedBlob": "28a84dbd4409b99d2ab6e87f120132aacfcdfb62",
+      "pinnedBlob": "99db9c42497d38f0d469dcc56a9acef118715291",
       "note": "Observed canonical joinKey captureReceipt and method/coverage/disposition requirements. Contract unchanged."
     },
     "wireProfile": {

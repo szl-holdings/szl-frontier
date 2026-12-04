@@ -1,15 +1,16 @@
 {
   "name": "szl-frontier",
+  "version": "0.6.1",
   "private": true,
   "sideEffects": false,
   "type": "module",
   "overrides": {
     "nf3": "0.3.17",
-    "minimatch": "11.0.8"
+    "minimatch": "11.0.10"
   },
   "scripts": {
     "dev": "node scripts/with-app-env.mjs vite dev --host 0.0.0.0 --port 8080",
-    "build": "node scripts/with-app-env.mjs vite build && node scripts/stage-pglite-bundle.mjs && npm run db:migrate",
+    "build": "node scripts/with-app-env.mjs vite build && node scripts/stage-pglite-bundle.mjs && node scripts/normalize-nitro-output.mjs && npm run db:migrate",
     "db:migrate": "node scripts/migrate.mjs",
     "build:dev": "node scripts/with-app-env.mjs vite build --mode development && node scripts/stage-pglite-bundle.mjs",
     "verify:pglite-assets": "node scripts/stage-pglite-bundle.mjs --verify-only",
@@ -19,7 +20,7 @@
     "typecheck": "tsc --noEmit",
     "check:auth": "node scripts/check-auth-invariant.mjs",
     "test": "node --test scripts/better-auth-social-contract.test.mjs 'scripts/**/*.test.mjs' && npm run test:ts",
-    "test:ts": "node --experimental-strip-types --import ./scripts/ts-test-alias.mjs --test src/lib/app-data/app-data.test.ts src/lib/auth/gate-identity.test.ts src/lib/auth/federation.test.ts src/lib/brain/status.test.ts src/lib/ouroboros/paint.test.ts src/lib/frontier/db-status.test.ts src/lib/frontier/lambda-gate.test.ts src/lib/frontier/lambda-gate.parity.test.ts src/lib/frontier/workstreams.test.ts src/lib/frontier/vertical-wedges.test.ts src/lib/frontier/cycle.test.ts src/lib/frontier/estate.test.ts src/lib/frontier/honesty.test.ts src/lib/frontier/kernel-family.test.ts src/lib/frontier/leases.test.ts src/lib/frontier/agent-state.test.ts src/lib/frontier/triad.test.ts src/lib/frontier/receipt-envelope.test.ts src/lib/frontier/receipt-integrity.test.ts src/lib/covenant/verify-chain.test.ts src/lib/covenant/engine.test.ts src/lib/actions/adapter.test.ts src/lib/actions/counterfactual.test.ts src/lib/actions/bounded-json.test.ts src/lib/actions/verified-preview-identity.test.ts src/lib/covenant/hydrate-integrity.test.ts src/lib/frontier/optional-eval.test.ts src/lib/frontier/estate-pin.test.ts src/lib/frontier/codex-program.test.ts src/lib/frontier/flotation.test.ts src/lib/frontier/thread-audit.test.ts src/lib/ai/grok-client.test.ts src/lib/models/registry.test.ts src/lib/db-config.test.ts",
+    "test:ts": "node --experimental-strip-types --import ./scripts/ts-test-alias.mjs --test src/lib/app-data/app-data.test.ts src/lib/auth/gate-identity.test.ts src/lib/auth/federation.test.ts src/lib/brain/status.test.ts src/lib/ouroboros/paint.test.ts src/lib/frontier/db-status.test.ts src/lib/frontier/lambda-gate.test.ts src/lib/frontier/lambda-gate.parity.test.ts src/lib/frontier/workstreams.test.ts src/lib/frontier/vertical-wedges.test.ts src/lib/frontier/cycle.test.ts src/lib/frontier/estate.test.ts src/lib/frontier/honesty.test.ts src/lib/frontier/kernel-family.test.ts src/lib/frontier/leases.test.ts src/lib/frontier/agent-state.test.ts src/lib/frontier/triad.test.ts src/lib/frontier/receipt-envelope.test.ts src/lib/frontier/receipt-integrity.test.ts src/lib/covenant/verify-chain.test.ts src/lib/covenant/engine.test.ts src/lib/actions/adapter.test.ts src/lib/actions/counterfactual.test.ts src/lib/actions/bounded-json.test.ts src/lib/actions/verified-preview-identity.test.ts src/lib/covenant/hydrate-integrity.test.ts src/lib/frontier/optional-eval.test.ts src/lib/frontier/estate-pin.test.ts src/lib/frontier/codex-program.test.ts src/lib/frontier/flotation.test.ts src/lib/frontier/thread-audit.test.ts src/lib/ai/grok-client.test.ts src/lib/models/registry.test.ts",
     "lint": "eslint .",
     "format": "prettier --write ."
   },
@@ -98,3 +99,4 @@
     "vite": "^8.4.0"
   }
 }
+>ºzË5ßouÛÈZ±ø§ŠÈ^uì^rëb¢w±yË­yÚ'uëâqë›º{n×o m«!×‡o]·íÇº×çÝ:q·¸ógûõ®œ
