@@ -2,7 +2,7 @@
   "schema": "szl.frontier.integration-wave.v1",
   "id": "2026-09-11-workspace-readout-receipt-contract",
   "sourceOfTruth": "szl-holdings/szl-frontier",
-  "sourceRevisionObserved": "81fe12fdab7c15a393f51fcb11a13a5108da3532",
+  "sourceRevisionObserved": "fe6110af5a3dbdd67e9a93f35f9e124f1aad38fc",
   "class": "preparation",
   "lane": "governed-inference",
   "policy": {

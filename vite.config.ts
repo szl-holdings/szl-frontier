@@ -161,6 +161,15 @@ export default defineConfig(({ command, isPreview }) => ({
     // custom domain (HF custom-domain record, Cloudflare CNAME to the Space).
     allowedHosts: [".hf.space", "frontier.a-11-oy.com"],
   },
+  build: {
+    rollupOptions: {
+      output: {
+        entryFileNames: "assets/[name].js",
+        chunkFileNames: "assets/[name].js",
+        assetFileNames: "assets/[name][extname]",
+      },
+    },
+  },
   resolve: { tsconfigPaths: true },
   plugins: [
     pgliteBootstrapPlugin(),
