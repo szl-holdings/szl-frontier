@@ -215,7 +215,7 @@ class RefinementEvaluator:
         mean_calls = sum(calls) / count
         gain = refined_accuracy - baseline_accuracy
         extra_calls = max(mean_calls - 1.0, 1.0)
-        body: dict[str, Any] = {
+        evaluation_body: dict[str, Any] = {
             "schema": EVALUATION_SCHEMA,
             "grader": self.grader.name,
             "case_count": count,
@@ -258,12 +258,12 @@ class RefinementEvaluator:
             refined_accuracy,
             gain,
             mean_calls,
-            body["quality"]["recovery_rate"],
-            body["quality"]["regression_rate"],
-            body["compute"]["accuracy_gain_per_extra_call"],
+            evaluation_body["quality"]["recovery_rate"],
+            evaluation_body["quality"]["regression_rate"],
+            evaluation_body["compute"]["accuracy_gain_per_extra_call"],
         ):
             if not math.isfinite(float(value)):
                 raise RefinementBoundaryError("evaluation produced non-finite metrics")
-        report = dict(body)
-        report["report_sha256"] = sha256_hex(canonical_bytes(body))
+        report = dict(evaluation_body)
+        report["report_sha256"] = sha256_hex(canonical_bytes(evaluation_body))
         return report

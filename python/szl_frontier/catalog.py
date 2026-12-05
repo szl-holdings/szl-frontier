@@ -99,27 +99,27 @@ class CatalogLoader:
         for raw, release in zip(raw_releases, releases, strict=True):
             if "materialityScore" in raw:
                 expected = int(raw["materialityScore"])
-                actual = policy.score(release)
-                if actual != expected:
+                actual_materiality = policy.score(release)
+                if actual_materiality != expected:
                     raise SchemaError(
                         f"cross-runtime materiality drift for {release.id}: "
-                        f"manifest={expected}, python={actual}"
+                        f"manifest={expected}, python={actual_materiality}"
                     )
             if "evaluationDecision" in raw:
-                expected = str(raw["evaluationDecision"])
-                actual = policy.evaluation_decision(release).value
-                if actual != expected:
+                expected_evaluation = str(raw["evaluationDecision"])
+                actual_evaluation = policy.evaluation_decision(release).value
+                if actual_evaluation != expected_evaluation:
                     raise SchemaError(
                         f"cross-runtime evaluation drift for {release.id}: "
-                        f"manifest={expected}, python={actual}"
+                        f"manifest={expected_evaluation}, python={actual_evaluation}"
                     )
             if "productionDisposition" in raw:
-                expected = str(raw["productionDisposition"])
-                actual = policy.production_disposition(release).value
-                if actual != expected:
+                expected_production = str(raw["productionDisposition"])
+                actual_production = policy.production_disposition(release).value
+                if actual_production != expected_production:
                     raise SchemaError(
                         f"cross-runtime production drift for {release.id}: "
-                        f"manifest={expected}, python={actual}"
+                        f"manifest={expected_production}, python={actual_production}"
                     )
 
     @staticmethod
