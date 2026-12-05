@@ -250,7 +250,8 @@ def _artifact_rows(payload: dict) -> list[dict[str, object]]:
     for item in payload.get("siblings", []) if isinstance(payload, dict) else []:
         if not isinstance(item, dict) or not isinstance(item.get("rfilename"), str):
             continue
-        lfs = item.get("lfs") if isinstance(item.get("lfs"), dict) else {}
+        lfs_value = item.get("lfs")
+        lfs: dict[str, object] = lfs_value if isinstance(lfs_value, dict) else {}
         rows.append(
             {
                 "name": item["rfilename"],
@@ -305,7 +306,10 @@ class HuggingFaceClient:
             raise TransportError(f"invalid JSON from {url}") from exc
         if not isinstance(payload, dict):
             raise TransportError(f"expected object response from {url}")
-        card_data = payload.get("cardData") if isinstance(payload.get("cardData"), dict) else {}
+        card_value = payload.get("cardData")
+        card_data: dict[str, object] = card_value if isinstance(card_value, dict) else {}
+        license_value = card_data.get("license")
+        license_name = license_value if isinstance(license_value, str) else None
         classified_fingerprints = None
         inventory_complete = None
         try:
@@ -328,7 +332,7 @@ class HuggingFaceClient:
             likes=(int(payload["likes"]) if isinstance(payload.get("likes"), int) else None),
             pipeline_tag=payload.get("pipeline_tag"),
             library_name=payload.get("library_name"),
-            license=card_data.get("license"),
+            license=license_name,
             artifact_fingerprint=_stable_sha256(_artifact_rows(payload)),
             content_bytes=len(response.body),
             classified_fingerprints=classified_fingerprints,
@@ -387,8 +391,8 @@ class HuggingFaceClient:
                 "config": "false",
             }
         )
-        url = f"{HF_ORIGIN}/api/models?{query}"
-        source = url
+        source = f"{HF_ORIGIN}/api/models?{query}"
+        url: str | None = source
         rows: list[dict[str, object]] = []
         seen_ids: set[str] = set()
         seen_pages: set[tuple[tuple[str, str], ...]] = set()

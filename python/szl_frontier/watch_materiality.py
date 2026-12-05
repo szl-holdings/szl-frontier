@@ -73,7 +73,8 @@ def hub_snapshot(payload: Any, expected_id: str, kind: str = "model") -> dict[st
         if name in names or not name or name.startswith("/") or ".." in name.split("/"):
             raise WatchError("INVALID_OR_DUPLICATE_HUB_FILE")
         names.add(name)
-        lfs = item.get("lfs") if isinstance(item.get("lfs"), dict) else {}
+        lfs_value = item.get("lfs")
+        lfs: dict[str, Any] = lfs_value if isinstance(lfs_value, dict) else {}
         identity = lfs.get("sha256") or lfs.get("oid") or item.get("blobId")
         if isinstance(identity, str) and identity.startswith("sha256:"):
             identity = identity[7:]
@@ -95,7 +96,8 @@ def hub_snapshot(payload: Any, expected_id: str, kind: str = "model") -> dict[st
         for key, value in groups.items()
     }
     flags = {key: payload.get(key) for key in ("private", "gated", "disabled")}
-    card = payload.get("cardData") if isinstance(payload.get("cardData"), dict) else {}
+    card_value = payload.get("cardData")
+    card: dict[str, Any] = card_value if isinstance(card_value, dict) else {}
     return {
         "id": expected_id,
         "kind": kind,

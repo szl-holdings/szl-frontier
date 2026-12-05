@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from .catalog import CatalogLoader, DEFAULT_MANIFEST
-from .domain import FrontierError
+from .domain import Assessment, FrontierError
 from .engine import FrontierEngine
 from .research_register import main as research_register_main
 from .research import evaluate_research
@@ -310,18 +310,21 @@ def run(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.command == "plan":
-        assessment = engine.assess(args.release_id)
-        _emit(assessment.evaluation_plan.as_mapping())
+        plan_assessment = engine.assess(args.release_id)
+        plan = plan_assessment.evaluation_plan
+        if plan is None:
+            raise FrontierError("evaluation plan unavailable")
+        _emit(plan.as_mapping())
         return 0
 
     if args.command == "probe":
-        assessment = engine.assess(args.release_id, live=True)
-        _emit(assessment.as_mapping())
+        probe_assessment = engine.assess(args.release_id, live=True)
+        _emit(probe_assessment.as_mapping())
         return 0
 
     if args.command == "receipt":
-        assessment = engine.assess(args.release_id, live=args.live)
-        _emit(engine.receipt(assessment).as_mapping())
+        receipt_assessment = engine.assess(args.release_id, live=args.live)
+        _emit(engine.receipt(receipt_assessment).as_mapping())
         return 0
 
     if args.command == "watch":
@@ -343,12 +346,12 @@ def run(argv: Sequence[str] | None = None) -> int:
             if args.origin == "all" or release.origin == args.origin
         ]
         emitted: list[dict[str, Any]] = []
-        errors: list[dict[str, str]] = []
+        errors: list[dict[str, Any]] = []
         source_results: list[dict[str, Any]] = []
         successful = 0
         for release in selected:
             attempts = 0
-            assessment = None
+            assessment: Assessment | None = None
             while attempts < WATCH_SOURCE_RETRY_ATTEMPTS:
                 attempts += 1
                 try:
