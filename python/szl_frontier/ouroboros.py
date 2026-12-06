@@ -196,7 +196,7 @@ def collect_local_axes(
 
     head = git_head if isinstance(git_head, str) else None
     commit_time = git_commit_time if isinstance(git_commit_time, str) else None
-    provenance_ok = bool(head) and SHA40.fullmatch(head) is not None
+    provenance_ok = isinstance(head, str) and SHA40.fullmatch(head) is not None
     freshness_ok = False
     if commit_time:
         try:

@@ -297,8 +297,8 @@ def evaluate_lambda_gate(
         )
 
     values = [axis.value for axis in required]
-    assert all(isinstance(value, float) for value in values)
-    typed_values = [float(value) for value in values]
+    typed_values = [value for value in values if isinstance(value, float)]
+    assert len(typed_values) == len(values)
     weights = [axis.weight for axis in required]
     lam = weighted_geometric_mean(typed_values, weights)
     # Gate values are validated in [0,1]. Keep weight scaling here: in the

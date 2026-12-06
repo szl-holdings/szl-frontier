@@ -105,7 +105,8 @@ def check_receipt(
         "cycle cannot self-execute or promote",
     )
 
-    converge = payload.get("converge") if isinstance(payload.get("converge"), dict) else {}
+    converge_value = payload.get("converge")
+    converge: dict[str, Any] = converge_value if isinstance(converge_value, dict) else {}
     _add(
         results,
         "I5",
