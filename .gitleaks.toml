@@ -1,0 +1,38 @@
+# SZL estate Gitleaks allowlist - evidence-receipted 2026-12-08 (OUROBOROS web seat)
+# Source: Secret Scan run 47937734905, full history at f9d0fce:
+#   https://github.com/szl-holdings/szl-frontier/actions/runs/47937734905
+# Doctrine: NARROW allowlist only. The findings covered below are 13 evidenced
+# false positives (SHA-256-style design-token and dataset digests). The genuine
+# historical finding EW_CLIENT_SECRET (commit d8db4b70, 2026-08-29) is
+# deliberately NOT allowlisted: removal from the tree is not rotation. It stays
+# visible in the scan record until the credential is revoked/rotated by the owner;
+# any allowlisting of it would require a separate security review (Kimi Pro
+# adjudication, 2026-12-08). This config narrows the failure to the single
+# genuine finding; it does NOT manufacture a green scan.
+
+[extend]
+useDefault = true
+
+[[allowlist]]
+description = "Design-token revision digests in projection/source metadata and their byte-exact test (receipted FPs 2026-12-08)"
+paths = [
+  '''public/szl/PROJECTION\.json''',
+  '''public/szl/SOURCE\.json''',
+  '''scripts/frontier-native-assets\.test\.mjs''',
+]
+regexTarget = "match"
+regexes = [
+  '''qualified_token_source_revision''',
+  '''szl-tokens\.css''',
+]
+
+[[allowlist]]
+description = "NeoMME published-evidence dataset sha256 digest fields for tokenizer files"
+paths = [
+  '''hf/dataset/neomme-smoke\.v1\.json''',
+  '''public/frontier/neomme-smoke\.v1\.json''',
+]
+regexTarget = "match"
+regexes = [
+  '''tokenizer(_config)?\.json''',
+]
