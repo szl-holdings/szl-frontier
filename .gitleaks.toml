@@ -1,0 +1,24 @@
+# SZL estate Gitleaks allowlist - evidence-receipted (see #385 for the 13 FP adjudication receipts).
+# gitleaks v8.21.2 schema: single [allowlist] map ('Allowlist' expected a map - run 48242682712).
+# The genuine historical finding EW_CLIENT_SECRET (commit d8db4b70) is deliberately NOT
+# allowlisted: removal from the tree is not rotation. The scan fails closed until the
+# credential is revoked/rotated by the owner (Kimi Pro adjudication 2026-12-08, #385).
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "13 evidenced false positives, receipted 2026-12-08 (run 47937734905), preserved from #385; EW_CLIENT_SECRET deliberately NOT allowlisted"
+paths = [
+  '''public/szl/PROJECTION\.json''',
+  '''public/szl/SOURCE\.json''',
+  '''scripts/frontier-native-assets\.test\.mjs''',
+  '''hf/dataset/neomme-smoke\.v1\.json''',
+  '''public/frontier/neomme-smoke\.v1\.json''',
+]
+regexTarget = "match"
+regexes = [
+  '''qualified_token_source_revision''',
+  '''szl-tokens\.css''',
+  '''tokenizer(_config)?\.json''',
+]
