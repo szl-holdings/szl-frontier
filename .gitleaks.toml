@@ -13,7 +13,7 @@
 [extend]
 useDefault = true
 
-[[allowlist]]
+[[allowlists]]
 description = "Design-token revision digests in projection/source metadata and their byte-exact test (receipted FPs 2026-12-08)"
 paths = [
   '''public/szl/PROJECTION\.json''',
@@ -26,7 +26,7 @@ regexes = [
   '''szl-tokens\.css''',
 ]
 
-[[allowlist]]
+[[allowlists]]
 description = "NeoMME published-evidence dataset sha256 digest fields for tokenizer files"
 paths = [
   '''hf/dataset/neomme-smoke\.v1\.json''',
