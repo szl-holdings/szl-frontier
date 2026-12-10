@@ -1,0 +1,70 @@
+{
+  "schema": "szl.wiring.v1",
+  "repository": "szl-holdings/szl-frontier",
+  "revision_basis": "main",
+  "classification": "PARTIAL",
+  "target": "WIRED",
+  "layers": {
+    "python_backend": {
+      "present": true,
+      "addition": "python/szl_frontier/health.py"
+    },
+    "frontend_adapter": {
+      "present": true,
+      "existing": "src/"
+    },
+    "evidence_boundary": {
+      "present": true,
+      "existing": [
+        "frontier/evidence/",
+        "PROVENANCE.md"
+      ]
+    },
+    "ci_operations": {
+      "present": true,
+      "existing": [
+        ".github/workflows/",
+        "python/tests/"
+      ]
+    }
+  },
+  "quartet": {
+    "python": true,
+    "frontend": "typescript_vite",
+    "lean": false,
+    "rust": false,
+    "coq": false,
+    "rationale": "Formal/native toolchains are not added without a repository contract; evidence remains hash/receipt based."
+  },
+  "hf_alignment": {
+    "mapping_status": "EXPLICIT_MAPPING_REQUIRED",
+    "candidate_assets": [
+      "SZLHOLDINGS/szl-frontier"
+    ],
+    "immutable_revision_required": true
+  },
+  "leader_study": [
+    {
+      "name": "MemGPT",
+      "source": "https://arxiv.org/abs/2310.08560",
+      "adoption": "Compare tiered memory boundaries against the existing Memory Covenant; proposal only."
+    },
+    {
+      "name": "Zep Graphiti",
+      "source": "https://github.com/getzep/graphiti",
+      "adoption": "Study temporal event/ingestion validity for future receipt schemas; no graph or retention change."
+    },
+    {
+      "name": "Model Context Protocol",
+      "source": "https://github.com/modelcontextprotocol/modelcontextprotocol",
+      "adoption": "Keep tool/resource bindings capability scoped through the Memory Gateway."
+    }
+  ],
+  "acceptance": [
+    "python -m pytest -q python/tests/test_health.py",
+    "python -m json.tool SZL-WIRING.json",
+    "git diff --check",
+    "no credentials, provider writes, protected-main merge, or HF publish"
+  ],
+  "rollback": "Delete the three files from the branch; no runtime migration."
+}
