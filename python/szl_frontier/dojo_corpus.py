@@ -13,6 +13,7 @@ import re
 import unicodedata
 from collections import Counter, defaultdict
 from pathlib import Path
+from typing import Any
 
 SCHEMA = "szl.frontier.dojo-corpus-preflight/v1"
 MAX_BYTES = 128 * 1024 * 1024
@@ -30,8 +31,8 @@ def digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _unique_keys(pairs):
-    out = {}
+def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
     for key, value in pairs:
         if key in out:
             raise PreflightError("duplicate JSON key")
@@ -39,11 +40,11 @@ def _unique_keys(pairs):
     return out
 
 
-def _reject_constant(_):
+def _reject_constant(_: str) -> None:
     raise PreflightError("non-finite JSON value")
 
 
-def _load(path: Path, expected: str, label: str):
+def _load(path: Path, expected: str, label: str) -> list[dict[str, Any]]:
     if not isinstance(expected, str) or not SHA.fullmatch(expected):
         raise PreflightError(label + ": invalid expected SHA-256")
     try:
@@ -53,7 +54,7 @@ def _load(path: Path, expected: str, label: str):
         raise PreflightError(label + ": input unavailable") from None
     if len(data) > MAX_BYTES or digest(data) != expected:
         raise PreflightError(label + ": size or digest mismatch")
-    rows = []
+    rows: list[dict[str, Any]] = []
     try:
         for line in data.splitlines():
             if not line.strip():
@@ -72,17 +73,17 @@ def _load(path: Path, expected: str, label: str):
     return rows
 
 
-def _normal(text):
+def _normal(text: Any) -> str:
     if not isinstance(text, str) or not text.strip():
         raise PreflightError("missing or invalid text field")
     return " ".join(WORD.findall(unicodedata.normalize("NFKC", text).casefold()))
 
 
-def _training_prompts(row):
+def _training_prompts(row: dict[str, Any]) -> set[str]:
     messages = row.get("messages")
     if not isinstance(messages, list) or not messages:
         raise PreflightError("training messages missing")
-    prompts = []
+    prompts: list[str] = []
     answers = 0
     for message in messages:
         if not isinstance(message, dict):
@@ -99,12 +100,12 @@ def _training_prompts(row):
     return set(prompts)
 
 
-def _shingles(prompt):
+def _shingles(prompt: str) -> set[tuple[str, ...]]:
     words = prompt.split()
     return set(zip(words, words[1:], words[2:], words[3:], words[4:]))
 
 
-def _corpus_fingerprint(rows):
+def _corpus_fingerprint(rows: list[dict[str, Any]]) -> str:
     # A reordered copy is still the same multiset of parsed rows.
     identities = sorted(digest(json.dumps(
         row, sort_keys=True, separators=(",", ":"), ensure_ascii=True,
@@ -117,7 +118,8 @@ def audit(train: Path, heldout: Path, previous: Path, *,
     candidates = _load(train, train_sha256, "candidate")
     probes = _load(heldout, heldout_sha256, "heldout")
     prior = _load(previous, previous_sha256, "previous")
-    protected, diagnostic = [], []
+    protected: list[str] = []
+    diagnostic: list[str] = []
     for row in probes:
         split = row.get("split")
         if split not in ("heldout", "train_seen"):
@@ -134,16 +136,16 @@ def audit(train: Path, heldout: Path, previous: Path, *,
     if exact & seen_diagnostics:
         raise PreflightError("probe split collision")
     # Inverted shingle index: avoids a quadratic scan of long raw strings.
-    sizes = {}
-    index = defaultdict(set)
+    sizes: dict[int, int] = {}
+    index: defaultdict[tuple[str, ...], set[int]] = defaultdict(set)
     for probe_id, prompt in enumerate(probe_prompts):
         grams = _shingles(prompt)
         if len(grams) >= 5:
             sizes[probe_id] = len(grams)
             for gram in grams:
                 index[gram].add(probe_id)
-    counts = Counter()
-    seen = set()
+    counts: Counter[str] = Counter()
+    seen: set[str] = set()
     for row in candidates:
         prompts = _training_prompts(row)
         if prompts & seen:
@@ -155,7 +157,7 @@ def audit(train: Path, heldout: Path, previous: Path, *,
             counts["train_seen_exact_rows"] += 1
         near = False
         for prompt in prompts:
-            matches = Counter()
+            matches: Counter[int] = Counter()
             for gram in _shingles(prompt):
                 matches.update(index.get(gram, ()))
             # At least 85% of a probe's distinct contiguous five-word
@@ -167,7 +169,7 @@ def audit(train: Path, heldout: Path, previous: Path, *,
     for row in prior:
         _training_prompts(row)
     same = _corpus_fingerprint(candidates) == _corpus_fingerprint(prior)
-    blockers = []
+    blockers: list[str] = []
     if same:
         blockers.append("UNCHANGED_CORPUS")
     if counts["exact_overlap_rows"] or counts["shingle_overlap_rows"]:
