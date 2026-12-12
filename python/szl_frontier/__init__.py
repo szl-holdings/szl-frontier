@@ -1,5 +1,8 @@
 """SZL frontier intelligence control plane."""
 
+from importlib.metadata import PackageNotFoundError
+from importlib.metadata import version as package_version
+
 from .catalog import Catalog, CatalogLoader
 from .engine import FrontierEngine
 from .policy import MaterialityPolicy
@@ -38,4 +41,8 @@ __all__ = [
     "RepairProposal",
     "SolutionCandidate",
 ]
-__version__ = "0.5.0"
+
+try:
+    __version__ = package_version("szl-frontier-control-plane")
+except PackageNotFoundError:
+    __version__ = "0.6.1"
