@@ -47,6 +47,10 @@ Explore a governed memory plane with explicit source, policy and receipt boundar
 
 [Open Frontier](https://huggingface.co/spaces/SZLHOLDINGS/szl-frontier) · [Build](https://github.com/szl-holdings/szl-frontier) · [Source identity](https://szlholdings-szl-frontier.hf.space/deployment.json) · [Proof registry](https://a11oy.net)
 
+## Scope and data boundary
+
+The excerpt does not define a clinical or data-acceptance boundary. Whether it is not a clinical tool, whether PHI or patient data are accepted, and whether operation is synthetic-only are UNKNOWN. The demo uses software gates and simulated read-only intel.
+
 ## Before you use it
 
 - The demo uses software gates and simulated read-only intel; those are not Lean proofs or operational intelligence.
@@ -56,6 +60,13 @@ Explore a governed memory plane with explicit source, policy and receipt boundar
 ## Verify from source
 
 Node 22 and Python 3.11 or newer; CI uses Python 3.12. From a clone:
+
+## What this is NOT
+
+- The demo's software gates and simulated read-only intel are not Lean proofs or operational intelligence.
+- Retrieval indexes are not model weights.
+- Approval cannot lift a hard deny.
+- Outside a checkout, CLI commands that need committed files exit 2 with a refusal unless the files are supplied explicitly.
 
 ```bash
 npm ci
