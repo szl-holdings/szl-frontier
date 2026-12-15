@@ -18,8 +18,9 @@ import json
 import math
 import re
 from collections import Counter, defaultdict, deque
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from typing import Any, Mapping, Protocol, Sequence
+from typing import Any, Protocol
 
 RECEIPT_SCHEMA = "szl.refinement.receipt/v1"
 RESULT_SCHEMA = "szl.refinement.result/v1"
@@ -248,7 +249,7 @@ class SolutionCandidate:
             )
         )
 
-    def with_patch(self, proposal: "RepairProposal") -> "SolutionCandidate":
+    def with_patch(self, proposal: RepairProposal) -> SolutionCandidate:
         index = {step.step_id: idx for idx, step in enumerate(self.steps)}
         if proposal.step.step_id not in index:
             raise RefinementBoundaryError("repair targets an unknown step")
@@ -557,9 +558,7 @@ class AlloyRefinementEngine:
         )
         winner_key, winner_candidates = ordered[0]
         runner_up = len(ordered[1][1]) if len(ordered) > 1 else 0
-        representative = sorted(
-            winner_candidates, key=lambda item: item.branch_id
-        )[0].answer
+        representative = min(winner_candidates, key=lambda item: item.branch_id).answer
         return {
             "answer": representative,
             "normalized_answer_sha256": sha256_hex(winner_key),

@@ -29,8 +29,8 @@ from __future__ import annotations
 import hashlib
 import itertools
 import random
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Callable, Mapping, Sequence
 
 PROBE_SCHEMA = "szl.frontier.certified-puzzle-probe.v1"
 CALL_POLICY = "ONE_PROBE_PER_CALL"
@@ -204,7 +204,7 @@ def encodings_equivalent(
 
     def witness(all_true: Sequence[Clue], violated: Sequence[Clue]) -> dict[str, int] | None:
         for violator in violated:
-            def negated(position: Position) -> bool:
+            def negated(position: Position, violator: Clue = violator) -> bool:
                 return not violator.expression(position)
 
             negated_clue = Clue(
@@ -237,61 +237,68 @@ def _pool(spec: ZebraSpec, solution: Position) -> list[Clue]:
 
     pool: list[Clue] = []
     names = [value for category in spec.categories for value in spec.values[category]]
+
+    def add_house(name: str, house: int) -> None:
+        if solution[name] == house:
+            pool.append(
+                Clue(
+                    expression=lambda p: p[name] == house,
+                    values=(name,),
+                    text=f"The {name} is in house {house}.",
+                )
+            )
+        else:
+            pool.append(
+                Clue(
+                    expression=lambda p: p[name] != house,
+                    values=(name,),
+                    text=f"The {name} is not in house {house}.",
+                )
+            )
+
+    def add_pair(left: str, right: str) -> None:
+        a, b = solution[left], solution[right]
+        same = a == b
+        relations = [
+            (same, f"The {left} and the {right} are the same person.",
+             lambda p: p[left] == p[right]),
+            (not same, f"The {left} and the {right} are different people.",
+             lambda p: p[left] != p[right]),
+            (abs(a - b) == 1 and a < b,
+             f"The {left} is directly to the left of the {right}.",
+             lambda p: p[left] + 1 == p[right]),
+            (abs(a - b) == 1 and a > b,
+             f"The {right} is directly to the left of the {left}.",
+             lambda p: p[right] + 1 == p[left]),
+            (abs(a - b) == 1, f"The {left} and the {right} are neighbours.",
+             lambda p: abs(p[left] - p[right]) == 1),
+            (abs(a - b) != 1, f"The {left} and the {right} are not neighbours.",
+             lambda p: abs(p[left] - p[right]) != 1),
+            (a < b, f"The {left} is somewhere to the left of the {right}.",
+             lambda p: p[left] < p[right]),
+            (abs(a - b) == 2, f"Exactly one house separates the {left} and the {right}.",
+             lambda p: abs(p[left] - p[right]) == 2),
+            (a in (1, spec.houses), f"The {left} is in an end house.",
+             lambda p: p[left] in (1, spec.houses)),
+            (b in (1, spec.houses), f"The {right} is in an end house.",
+             lambda p: p[right] in (1, spec.houses)),
+        ]
+        for holds, text, expression in relations:
+            if holds:
+                pool.append(
+                    Clue(expression=expression, values=(left, right), text=text)
+                )
+
     for house in range(1, spec.houses + 1):
         for name in names:
-            if solution[name] == house:
-                pool.append(
-                    Clue(
-                        expression=(lambda n, h: lambda p: p[n] == h)(name, house),
-                        values=(name,),
-                        text=f"The {name} is in house {house}.",
-                    )
-                )
-            else:
-                pool.append(
-                    Clue(
-                        expression=(lambda n, h: lambda p: p[n] != h)(name, house),
-                        values=(name,),
-                        text=f"The {name} is not in house {house}.",
-                    )
-                )
+            add_house(name, house)
     for index, left in enumerate(names):
         for right in names[index + 1 :]:
-            a, b = solution[left], solution[right]
-            same = a == b
-            relations = [
-                (same, f"The {left} and the {right} are the same person.",
-                 (lambda x, y: lambda p: p[x] == p[y])(left, right)),
-                (not same, f"The {left} and the {right} are different people.",
-                 (lambda x, y: lambda p: p[x] != p[y])(left, right)),
-                (abs(a - b) == 1 and a < b,
-                 f"The {left} is directly to the left of the {right}.",
-                 (lambda x, y: lambda p: p[x] + 1 == p[y])(left, right)),
-                (abs(a - b) == 1 and a > b,
-                 f"The {right} is directly to the left of the {left}.",
-                 (lambda x, y: lambda p: p[y] + 1 == p[x])(left, right)),
-                (abs(a - b) == 1, f"The {left} and the {right} are neighbours.",
-                 (lambda x, y: lambda p: abs(p[x] - p[y]) == 1)(left, right)),
-                (abs(a - b) != 1, f"The {left} and the {right} are not neighbours.",
-                 (lambda x, y: lambda p: abs(p[x] - p[y]) != 1)(left, right)),
-                (a < b, f"The {left} is somewhere to the left of the {right}.",
-                 (lambda x, y: lambda p: p[x] < p[y])(left, right)),
-                (abs(a - b) == 2, f"Exactly one house separates the {left} and the {right}.",
-                 (lambda x, y: lambda p: abs(p[x] - p[y]) == 2)(left, right)),
-                (a in (1, spec.houses), f"The {left} is in an end house.",
-                 (lambda x, h: lambda p: p[x] in (1, h))(left, spec.houses)),
-                (b in (1, spec.houses), f"The {right} is in an end house.",
-                 (lambda x, h: lambda p: p[x] in (1, h))(right, spec.houses)),
-            ]
-            for holds, text, expression in relations:
-                if holds:
-                    pool.append(
-                        Clue(expression=expression, values=(left, right), text=text)
-                    )
+            add_pair(left, right)
     return pool
 
 
-def generate_puzzle(spec: ZebraSpec, seed: int) -> "CertifiedPuzzle":
+def generate_puzzle(spec: ZebraSpec, seed: int) -> CertifiedPuzzle:
     """Generate a minimal unique-solution puzzle; every claim is measured."""
 
     rng = random.Random(seed)

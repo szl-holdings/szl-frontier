@@ -7,21 +7,22 @@ import json
 import os
 import sys
 import time
-from datetime import datetime, timezone
+from collections.abc import Sequence
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any
 
-from .catalog import CatalogLoader, DEFAULT_MANIFEST
+from .catalog import DEFAULT_MANIFEST, CatalogLoader
 from .domain import Assessment, FrontierError
 from .engine import FrontierEngine
-from .research_register import main as research_register_main
-from .research import evaluate_research
 from .ouroboros import (
     github_token_from_env,
     load_previous,
     run_cycle,
     save_cycle_ledger,
 )
+from .research import evaluate_research
+from .research_register import main as research_register_main
 from .state import NotificationLedger
 from .watch_materiality import ALERTABLE, WatchError, material_delta
 
@@ -403,7 +404,7 @@ def run(argv: Sequence[str] | None = None) -> int:
                     "inventoryComplete": current["inventory_complete_for_change_detection"],
                     "accessFlags": current["access_flags"],
                     "licenseMetadata": current["license_metadata"],
-                    "observedAt": datetime.now(timezone.utc).isoformat(),
+                    "observedAt": datetime.now(UTC).isoformat(),
                     "productionAdmitted": False,
                 }
             if assessment.materiality_score < engine.policy.threshold:
@@ -462,7 +463,7 @@ def run(argv: Sequence[str] | None = None) -> int:
             "schema": "szl.frontier.python-watch-output.v1",
             "live": True,
             "catalogEvaluatedAt": catalog.evaluated_at,
-            "evaluatedThrough": datetime.now(timezone.utc).isoformat(),
+            "evaluatedThrough": datetime.now(UTC).isoformat(),
             "originFilter": args.origin,
             "sourceCount": len(selected),
             "successfulSources": successful,

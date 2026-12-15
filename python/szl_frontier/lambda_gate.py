@@ -10,9 +10,10 @@ from __future__ import annotations
 
 import math
 import re
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timezone
-from typing import Any, Mapping, Sequence
+from datetime import UTC, datetime
+from typing import Any
 
 from .domain import FrontierError
 
@@ -60,7 +61,7 @@ def _parse_iso(value: str) -> datetime:
     """
     if not isinstance(value, str) or not _RFC3339.fullmatch(value):
         raise ValueError("expiry must be an RFC 3339 timestamp with an explicit offset")
-    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    parsed = datetime.fromisoformat(value)
     if parsed.tzinfo is None or parsed.utcoffset() is None:
         raise ValueError("expiry must carry an explicit UTC offset")
     return parsed
@@ -98,9 +99,9 @@ class AxisEvidence:
                 expiry = _parse_iso(self.expiry_at)
             except ValueError:
                 return False
-            clock = now or datetime.now(timezone.utc)
+            clock = now or datetime.now(UTC)
             if clock.tzinfo is None:
-                clock = clock.replace(tzinfo=timezone.utc)
+                clock = clock.replace(tzinfo=UTC)
             if expiry <= clock:
                 return False
         return True
@@ -119,7 +120,7 @@ class AxisEvidence:
         }
 
     @classmethod
-    def from_mapping(cls, value: Mapping[str, Any]) -> "AxisEvidence":
+    def from_mapping(cls, value: Mapping[str, Any]) -> AxisEvidence:
         raw = value.get("value")
         if raw is None:
             coerced: float | None = None
@@ -247,9 +248,9 @@ def _classify_gap(axis: AxisEvidence, now: datetime | None) -> str:
             expiry = _parse_iso(axis.expiry_at)
         except ValueError:
             return f"INVALID_AXIS:{axis.name}"
-        clock = now or datetime.now(timezone.utc)
+        clock = now or datetime.now(UTC)
         if clock.tzinfo is None:
-            clock = clock.replace(tzinfo=timezone.utc)
+            clock = clock.replace(tzinfo=UTC)
         if expiry <= clock:
             return f"STALE_AXIS:{axis.name}"
     if axis.status != "MEASURED":
@@ -281,7 +282,7 @@ def evaluate_lambda_gate(
 
     if reason_codes:
         hard = any(
-            code.startswith("INVALID_AXIS:") or code.startswith("MISSING_AXIS:")
+            code.startswith(("INVALID_AXIS:", "MISSING_AXIS:"))
             for code in reason_codes
         )
         return GateResult(

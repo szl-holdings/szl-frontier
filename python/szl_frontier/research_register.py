@@ -10,8 +10,9 @@ import argparse
 import json
 import math
 import sys
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any
 
 ROOT = Path(__file__).resolve().parents[2]
 REGISTER_PATH = ROOT / "public" / "frontier" / "competitive-research-register.v1.json"

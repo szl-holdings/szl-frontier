@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from importlib.metadata import PackageNotFoundError, version
 
+
 def health_payload() -> dict[str, str]:
     try:
         package_version = version("szl-frontier")

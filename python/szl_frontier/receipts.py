@@ -11,9 +11,10 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime, timezone
-from typing import Any, Mapping
+from datetime import UTC, datetime
+from typing import Any
 
 from .domain import FrontierError
 
@@ -198,7 +199,7 @@ class EvidenceReceipt:
             raise ReceiptError("receipt signature verification failed")
 
     @classmethod
-    def from_mapping(cls, value: Mapping[str, Any]) -> "EvidenceReceipt":
+    def from_mapping(cls, value: Mapping[str, Any]) -> EvidenceReceipt:
         """Reconstruct a receipt and fail closed if the digest does not bind."""
 
         if not isinstance(value, Mapping):
@@ -255,7 +256,7 @@ class ReceiptFactory:
     ) -> EvidenceReceipt:
         if not release_id or not subject:
             raise ReceiptError("release_id and subject are required")
-        timestamp = (created_at or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        timestamp = (created_at or datetime.now(UTC)).astimezone(UTC)
         timestamp_text = timestamp.isoformat().replace("+00:00", "Z")
         normalized_payload = _snapshot_payload(payload)
         payload_digest = sha256_hex(normalized_payload)

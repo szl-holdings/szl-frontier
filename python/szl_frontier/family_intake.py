@@ -12,9 +12,10 @@ import hashlib
 import json
 import re
 import subprocess
-from datetime import datetime, timezone
+from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -190,13 +191,13 @@ def observe(wave: dict[str, Any], source_sha: str) -> dict[str, Any]:
     for model in wave['observedModels']:
         try:
             rows.append(observe_one(model))
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - Preserve partial observations for other models.
             errors.append({'repoId':model['repoId'],'errorType':type(exc).__name__,
                            'reason':str(exc) if isinstance(exc, IntakeError) else 'primary-source observation unavailable'})
     body = {'schema':'szl.frontier.upstream-model-pin-set.v1','authority':'PUBLIC_METADATA_ONLY',
         'sourceRepository':SOURCE,'sourceRevision':actual,'sourceBinding':'actual checkout, not a protected-main or runtime claim',
         'collectorSha256':hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
-        'observedAt':datetime.now(timezone.utc).isoformat(),'models':rows}
+        'observedAt':datetime.now(UTC).isoformat(),'models':rows}
     pins = {**body,'receipt':{'algorithm':'sha256','scope':'canonical-json(body-without-receipt)',
         'canonicalBytes':len(canonical(body)),'digest':digest(body)}}
     report = {'schema':'szl.frontier.family-source-witness.v1','status':'INCOMPLETE' if errors else 'OBSERVED',
@@ -220,7 +221,7 @@ def main() -> int:
         if args.command == 'observe' and not args.source_revision:
             raise IntakeError('observe requires actual source revision')
         report = plan(wave) if args.command == 'plan' else observe(wave, args.source_revision)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - Always issue a sanitized INCOMPLETE report.
         report = {'status':'INCOMPLETE','errorType':type(exc).__name__,'productionDisposition':'HOLD','modelOperational':False}
     text = json.dumps(report, sort_keys=True, indent=2, ensure_ascii=False, allow_nan=False) + '\n'
     if args.output:

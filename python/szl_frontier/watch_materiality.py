@@ -158,6 +158,4 @@ def should_alert(
         return False
     if seeded and delta == FIRST_OBSERVATION:
         return False
-    if already_alerted_key and already_alerted_key == last_alert_key:
-        return False
-    return True
+    return not (already_alerted_key and already_alerted_key == last_alert_key)

@@ -10,9 +10,9 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Mapping
 
 from .domain import FrontierError
 
@@ -28,7 +28,7 @@ class NotificationLedger:
     fingerprints: dict[str, str] = field(default_factory=dict)
 
     @classmethod
-    def load(cls, path: Path) -> "NotificationLedger":
+    def load(cls, path: Path) -> NotificationLedger:
         if not path.exists():
             return cls()
         try:

@@ -8,16 +8,15 @@ does not fetch sources, authenticate a workflow run, or authorize deployment.
 from __future__ import annotations
 
 import argparse
-from collections import Counter
-from collections.abc import Mapping
 import hashlib
 import json
 import os
-from pathlib import Path, PurePosixPath
 import re
 import stat
+from collections import Counter
+from collections.abc import Mapping
+from pathlib import Path, PurePosixPath
 from typing import Any
-
 
 SOURCE_REPOSITORY = "szl-holdings/szl-frontier"
 ROLES = {"js-manifest": "id", "python-admission": "id", "edge-lane": "repoId"}
