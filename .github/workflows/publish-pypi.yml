@@ -69,8 +69,7 @@ jobs:
           set -euo pipefail
           immutable="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${GITHUB_REF_NAME}" --jq '.immutable // false')"
           if [ "${immutable}" != "true" ]; then
-            printf '%s
-' 'GitHub release is mutable. Enable immutable releases before allowing PyPI publication.' >&2
+            printf '%s\\n' 'GitHub release is mutable. Enable immutable releases before allowing PyPI publication.' >&2
             exit 1
           fi
 
