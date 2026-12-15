@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import json
 import sys
@@ -67,6 +68,13 @@ def main() -> None:
         if not isinstance(bundles, list) or not bundles:
             raise SystemExit(f"{filename}: no PEP 740 attestation bundle")
         subjects = find_subject_digests(provenance)
+        for bundle in bundles:
+            for attestation in bundle.get("attestations", []):
+                envelope = attestation.get("envelope", {})
+                statement = envelope.get("statement")
+                if isinstance(statement, str):
+                    decoded = base64.b64decode(statement)
+                    subjects.update(find_subject_digests(json.loads(decoded)))
         if expected not in subjects:
             raise SystemExit(
                 f"{filename}: provenance subjects {sorted(subjects)} do not include "
