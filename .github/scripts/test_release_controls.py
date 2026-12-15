@@ -35,7 +35,12 @@ class ReleaseTests(unittest.TestCase):
         }
         event = root / "event.json"
         event.write_text(json.dumps({"release": {"id": 9}}))
-        env = patch.dict(os.environ, VERSION=TAG[1:], GITHUB_EVENT_PATH=str(event))
+        env = patch.dict(
+            os.environ,
+            GITHUB_OUTPUT=str(root / "output"),
+            VERSION=TAG[1:],
+            GITHUB_EVENT_PATH=str(event),
+        )
         env.start()
         self.addCleanup(env.stop)
 

@@ -19,6 +19,7 @@ WORKFLOWS = {
     "edge-source-witness",
     "frontier-proof",
     "gitleaks",
+    "hf-sync",
     "lockfile-registry",
     "publish-pypi",
     "repo-hygiene",
@@ -152,6 +153,9 @@ def main(stage: str) -> None:
             raise ValueError("Signed receipt differs from the release candidate")
         if (Path("signed") / SBOM).read_bytes() != SBOM.read_bytes():
             raise ValueError("Published SBOM differs from signed evidence")
+        digest = hashlib.sha256((Path("signed") / MANIFEST).read_bytes()).hexdigest()
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+            print(f"manifest_sha256={digest}", file=out)
 
 
 if __name__ == "__main__":

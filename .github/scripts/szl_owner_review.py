@@ -41,9 +41,28 @@ def check(approvals: list, files: dict, directory: Path, attempt: str) -> None:
 
 
 if __name__ == "__main__":
+    reviews = json.load(sys.stdin)
+    files = json.loads(os.environ["EXPECTED_FILES"])
     check(
-        json.load(sys.stdin),
-        json.loads(os.environ["EXPECTED_FILES"]),
+        reviews,
+        files,
         Path("dist"),
         os.environ["GITHUB_RUN_ATTEMPT"],
     )
+    receipt: dict = {
+        "schema": "szl.deployment-review/v1",
+        "repository": os.environ["GITHUB_REPOSITORY"],
+        "commit": os.environ["GITHUB_SHA"],
+        "tag": os.environ["GITHUB_REF_NAME"],
+        "run": os.environ["GITHUB_RUN_ID"],
+        "attempt": os.environ["GITHUB_RUN_ATTEMPT"],
+        "manifest_sha256": os.environ["MANIFEST_SHA256"],
+        "files": files,
+        "environment_id": ENVIRONMENT_ID,
+        "reviewer": OWNER,
+        "reviewer_id": OWNER_ID,
+        "decision": "approved",
+    }
+    if len(receipt["manifest_sha256"]) != 64:
+        raise ValueError("Missing signed manifest digest")
+    Path("deployment-review.json").write_text(json.dumps(receipt, indent=2) + "\n")

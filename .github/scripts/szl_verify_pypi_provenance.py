@@ -18,7 +18,6 @@ from sigstore.verify.policy import (
     GitHubWorkflowTrigger,
     Identity,
 )
-
 from szl_reproducibility_gate import PROJECT, REPO
 
 WORKFLOW = "publish-pypi.yml"
