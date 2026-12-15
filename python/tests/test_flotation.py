@@ -219,7 +219,7 @@ WEAK = {
 
 class SelectivityPriorTests(unittest.TestCase):
     def test_missing_descriptor_abstains(self) -> None:
-        features = dict(COMPLETE)
+        features: dict[str, float | None] = dict(COMPLETE)
         features["homo_lumo_gap_eV"] = None
         out = selectivity_prior(features, STRONG)
         self.assertEqual(out["state"], "ABSTAIN")

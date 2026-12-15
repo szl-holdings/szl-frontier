@@ -6,7 +6,7 @@ import io
 import unittest
 from email.message import Message
 from unittest.mock import patch
-from urllib.request import OpenerDirector
+from urllib.request import OpenerDirector, Request
 from urllib.response import addinfourl
 
 from szl_frontier.huggingface import StdlibTransport, TransportError, USER_AGENT
@@ -19,8 +19,8 @@ REDIRECT_CODES = (301, 302, 303, 307, 308)
 
 class StdlibTransportRedirectTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.routes = {}
-        self.requests = []
+        self.routes: dict[str, tuple[int, dict[str, str], bytes]] = {}
+        self.requests: list[Request] = []
         # _open is the send boundary for every scheme. The rest of urllib,
         # including redirect resolution and dispatch, runs unchanged.
         mocked = patch.object(OpenerDirector, "_open", autospec=True, side_effect=self.respond)

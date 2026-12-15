@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import unittest
 
 from szl_frontier.publication_lag import PublicationLagError, classify_publication
@@ -61,7 +62,7 @@ class PublicationLagTests(unittest.TestCase):
             observation(deploy_job="success"),
             observation(deploy_job=True),
             observation(space_sha="main"),
-            [],
+            json.loads("[]"),  # Valid JSON, invalid observation shape.
         )
         for payload in cases:
             with self.subTest(payload=payload):

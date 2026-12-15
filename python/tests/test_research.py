@@ -10,6 +10,7 @@ import unittest
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any, ClassVar
 
 from szl_frontier.catalog import CatalogLoader
 from szl_frontier.cli import run
@@ -26,6 +27,10 @@ def _stamp(value: datetime) -> str:
 
 
 class ResearchTests(unittest.TestCase):
+    source_temp: ClassVar[tempfile.TemporaryDirectory[str]]
+    source: ClassVar[Path]
+    revision: ClassVar[str]
+
     @classmethod
     def setUpClass(cls) -> None:
         cls.source_temp = tempfile.TemporaryDirectory()
@@ -48,7 +53,7 @@ class ResearchTests(unittest.TestCase):
         self.now = datetime.now(timezone.utc).replace(microsecond=0)
         self.evidence = self._file("baseline.json", b'{"metrics":{"task_success_rate":0.4}}\n')
         self.observation = self._file("candidate.json", b'{"metrics":{"task_success_rate":0.6}}\n')
-        self.proposal = {
+        self.proposal: dict[str, Any] = {
             "schema": "szl.frontier.research-proposal.v1",
             "proposalId": "task-success-eval",
             "authority": "evaluation-only",
@@ -67,7 +72,7 @@ class ResearchTests(unittest.TestCase):
             "targetPaths": ["python/szl_frontier/evaluation.py"],
         }
         self._proposal()
-        self.result = {
+        self.result: dict[str, Any] = {
             "schema": "szl.frontier.research-result.v1",
             "proposalSha256": self.proposal_hash,
             "authority": "evaluation-only",

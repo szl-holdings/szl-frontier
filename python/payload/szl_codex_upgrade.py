@@ -55,14 +55,16 @@ def verify_program(program: dict) -> dict:
     need(program.get("lambda") == "CONJECTURE_1", "LAMBDA")
     need(program.get("promotion_effect") == "NONE", "PROMOTION_EFFECT")
     execution = program.get("execution")
-    need(isinstance(execution, dict), "EXECUTION")
+    if not isinstance(execution, dict):
+        raise ContractError("EXECUTION")
     need(execution.get("merge_protected_main") is False, "MERGE_MAIN")
     need(execution.get("recreate_flagship") is False, "RECREATE_FLAGSHIP")
     need(execution.get("draft_prs_only") is True, "DRAFT_PRS")
     need(execution.get("force_push") is False, "FORCE_PUSH")
     need(execution.get("reset_owner_dirs") is False, "RESET_OWNER_DIRS")
     lanes = program.get("this_organ_lanes")
-    need(isinstance(lanes, list), "THIS_ORGAN_LANES")
+    if not isinstance(lanes, list):
+        raise ContractError("THIS_ORGAN_LANES")
     need(tuple(lanes) == THIS_ORGAN, "THIS_ORGAN_DRIFT")
     for key, value in program.items():
         if key.endswith("_unknown"):

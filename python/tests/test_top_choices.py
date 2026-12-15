@@ -6,17 +6,18 @@ from dataclasses import replace
 from pathlib import Path
 
 from szl_frontier.catalog import CatalogLoader
-from szl_frontier.domain import SourceSnapshot
+from szl_frontier.domain import FrontierRelease, SourceSnapshot
 from szl_frontier.engine import FrontierEngine
+from szl_frontier.huggingface import HuggingFaceClient
 
 from helpers import write_manifest
 
 
-class FakeHF:
+class FakeHF(HuggingFaceClient):
     def __init__(self, snapshots: dict[str, SourceSnapshot]) -> None:
         self.snapshots = snapshots
 
-    def snapshot(self, release):
+    def snapshot(self, release: FrontierRelease) -> SourceSnapshot:
         return self.snapshots[release.id]
 
 

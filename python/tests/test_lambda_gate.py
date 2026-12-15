@@ -50,6 +50,8 @@ class WeightScaleRegression(unittest.TestCase):
                 self.assertEqual(result.verdict, row["verdict"])
                 for actual, expected in [(result.lambda_score, row["geometric"]),
                                          (result.arithmetic_score, row["arithmetic"])]:
+                    if actual is None:
+                        self.fail("Expected a finite score, got None")
                     self.assertTrue(math.isfinite(actual))
                     self.assertAlmostEqual(actual, expected, delta=1e-14)
                 self.assertEqual(result.arithmetic_would_allow, row["arithmetic"] >= row["threshold"])
