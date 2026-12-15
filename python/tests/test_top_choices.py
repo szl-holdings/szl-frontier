@@ -15,6 +15,7 @@ from helpers import write_manifest
 
 class FakeHF(HuggingFaceClient):
     def __init__(self, snapshots: dict[str, SourceSnapshot]) -> None:
+        super().__init__()
         self.snapshots = snapshots
 
     def snapshot(self, release: FrontierRelease) -> SourceSnapshot:
