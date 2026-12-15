@@ -31,7 +31,6 @@ on:
       - ".github/scripts/szl_pypi_release_gate.py"
       - ".github/scripts/szl_reproducibility_gate.py"
       - ".github/scripts/szl_verify_pypi_provenance.py"
-      - ".github/scripts/szl_reproducibility_gate.py"
       - "src/**"
       - "**/*.py"
   push:
@@ -41,6 +40,8 @@ on:
       - "**/pyproject.toml"
       - ".github/workflows/publish-pypi.yml"
       - ".github/scripts/szl_pypi_release_gate.py"
+      - ".github/scripts/szl_reproducibility_gate.py"
+      - ".github/scripts/szl_verify_pypi_provenance.py"
 
 env:
   # name=directory[:github-environment]; separate packages with ';'
