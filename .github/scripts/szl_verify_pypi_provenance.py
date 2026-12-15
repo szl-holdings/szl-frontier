@@ -6,7 +6,6 @@ import argparse
 import base64
 import hashlib
 import json
-import sys
 import urllib.request
 from pathlib import Path
 from urllib.parse import quote
