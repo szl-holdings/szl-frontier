@@ -30,7 +30,7 @@ DEFAULT_WAVE = ROOT / "frontier/waves/2026-09-07.json"
 DEFAULT_PINS = ROOT / "frontier/evidence/2026-09-07-upstream-model-pins.json"
 ORG = "SZLHOLDINGS"
 ORG_SPACES = [
-    "a11oy", "anatomy", "ayllu", "counsel", "david-leads", "finance",
+    "a11oy", "anatomy", "ayllu", "counsel", "finance",
     "killinchu", "lyte", "sentra", "szl-command-lab",
     "szl-constellation", "szl-frontier", "szl-model-inference-lab", "terra",
     "vertical-services",
@@ -40,7 +40,11 @@ ORG_SPACES = [
 # foldExecution (2026-11-14, 2026-11-15-batch2) and docs/series-a/hf-space-keep-list.yaml
 # (immune MIGRATION_COMPLETE_SPACE_FOLDED_PRIVATE_20261115; immune-lattice
 # retire_into_killinchu), re-applied by the owner on 2026-11-17.
-FOLDED_PRIVATE_SPACES = ("immune", "immune-lattice", "yarqa")
+# david-leads: the owner keeps SZLHOLDINGS/david-leads private (Dec 14 2026 visibility
+# decision; szl-holdings/david-leads repository description "Private Space:
+# SZLHOLDINGS/david-leads (kept private by owner)"; .github PRIVATE_SPACES hold).
+# An anonymous seat can never observe it, so expecting it is a permanent false finding.
+FOLDED_PRIVATE_SPACES = ("immune", "immune-lattice", "yarqa", "david-leads")
 ORG_PROFILE_SPACE = "SZLHOLDINGS/README"
 CREATOR_SPACES: list[str] = []
 CARD_TRUTH_WATCH = [("space", "SZLHOLDINGS/szl-frontier"),

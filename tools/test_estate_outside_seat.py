@@ -267,7 +267,7 @@ class WitnessFixtureTests(TestCase):
     def test_folded_private_spaces_are_never_expected_public(self):
         # The owner folded these Spaces private; expecting them in the anonymous
         # inventory would push the estate back toward exposing them.
-        self.assertEqual(set(estate.FOLDED_PRIVATE_SPACES), {"immune", "immune-lattice", "yarqa"})
+        self.assertEqual(set(estate.FOLDED_PRIVATE_SPACES), {"immune", "immune-lattice", "yarqa", "david-leads"})
         self.assertFalse(set(estate.FOLDED_PRIVATE_SPACES) & set(estate.ORG_SPACES))
         self.assertEqual(len(estate.ORG_SPACES), len(set(estate.ORG_SPACES)))
 
