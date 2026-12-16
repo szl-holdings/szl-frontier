@@ -9,8 +9,9 @@ recomputed gate, non-executable arithmetic shadow, deny monotonicity.
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from datetime import datetime
-from typing import Any, Mapping
+from typing import Any
 
 from .lambda_gate import (
     AxisEvidence,
@@ -32,7 +33,7 @@ INVARIANT_CATALOG = (
 SHA256_HEX = re.compile(r"^[0-9a-f]{64}$")
 THEOREM_CLAIM = re.compile(
     r"\b(theorem|qed|lean_proved|proven_uniqueness|lambda_theorem)\b",
-    re.I,
+    re.IGNORECASE,
 )
 
 

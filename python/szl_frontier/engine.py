@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 
 from .catalog import Catalog
@@ -152,15 +152,15 @@ class FrontierEngine:
     def _parse_timestamp(value: str) -> datetime:
         text = value.strip()
         try:
-            parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+            parsed = datetime.fromisoformat(text)
         except ValueError:
             try:
                 parsed = parsedate_to_datetime(text)
             except (TypeError, ValueError) as exc:
                 raise ValueError(f"unparseable timestamp: {value}") from exc
         if parsed.tzinfo is None:
-            parsed = parsed.replace(tzinfo=timezone.utc)
-        return parsed.astimezone(timezone.utc)
+            parsed = parsed.replace(tzinfo=UTC)
+        return parsed.astimezone(UTC)
 
     @staticmethod
     def notification_fingerprint(assessment: Assessment) -> str:
@@ -202,7 +202,7 @@ class FrontierEngine:
         payload = {
             "assessment": assessment.as_mapping(),
             "catalogEvaluatedAt": self.catalog.evaluated_at,
-            "controlPlaneObservedAt": datetime.now(timezone.utc).isoformat(),
+            "controlPlaneObservedAt": datetime.now(UTC).isoformat(),
         }
         return factory.create(
             release_id=assessment.release.id,

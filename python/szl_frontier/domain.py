@@ -7,10 +7,11 @@ and reuse from GitHub Actions, a CLI, or a long-running A11oy worker.
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 from enum import StrEnum
-from typing import Any, Iterable, Mapping
+from typing import Any
 from urllib.parse import urlparse
 
 HF_ORIGIN = "https://huggingface.co"
@@ -77,7 +78,7 @@ class ReleaseSignals:
                 raise SchemaError(f"{name} must be between 0 and 25; got {value}")
 
     @classmethod
-    def from_mapping(cls, value: Mapping[str, Any]) -> "ReleaseSignals":
+    def from_mapping(cls, value: Mapping[str, Any]) -> ReleaseSignals:
         return cls(
             impact=int(value["impact"]),
             estate_fit=int(value["estateFit"]),
@@ -109,7 +110,7 @@ class ReleaseGate:
             raise SchemaError("release gate requires id, title, and evidence")
 
     @classmethod
-    def from_mapping(cls, value: Mapping[str, Any]) -> "ReleaseGate":
+    def from_mapping(cls, value: Mapping[str, Any]) -> ReleaseGate:
         return cls(
             id=str(value["id"]),
             title=str(value["title"]),
@@ -140,7 +141,7 @@ class WatchSpec:
     baseline_fingerprint: str | None = None
 
     @classmethod
-    def from_mapping(cls, value: Mapping[str, Any]) -> "WatchSpec":
+    def from_mapping(cls, value: Mapping[str, Any]) -> WatchSpec:
         return cls(
             kind=str(value["kind"]),
             repo_id=value.get("repoId"),
@@ -218,7 +219,7 @@ class FrontierRelease:
     @classmethod
     def from_mapping(
         cls, value: Mapping[str, Any], *, origin: str = "manifest"
-    ) -> "FrontierRelease":
+    ) -> FrontierRelease:
         return cls(
             id=str(value["id"]),
             title=str(value["title"]),
@@ -290,7 +291,7 @@ class SourceSnapshot:
     classified_fingerprints: dict[str, str | None] | None = None
     inventory_complete: bool | None = None
     observed_at: datetime = field(
-        default_factory=lambda: datetime.now(timezone.utc), compare=False
+        default_factory=lambda: datetime.now(UTC), compare=False
     )
 
     @property

@@ -14,14 +14,15 @@ import json
 import os
 import re
 import subprocess
-from datetime import datetime, timedelta, timezone
+from collections.abc import Callable, Mapping
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
-from .domain import FrontierError
 from .covenant_rule_evidence import load_covenant_rules
+from .domain import FrontierError
 from .invariants import check_receipt
 from .lambda_gate import (
     LAMBDA_POSTURE,
@@ -117,7 +118,7 @@ class CycleError(FrontierError):
 
 
 def _iso(moment: datetime) -> str:
-    return moment.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+    return moment.astimezone(UTC).isoformat().replace("+00:00", "Z")
 
 
 def _git(root: Path, *args: str) -> str | None:
@@ -191,7 +192,7 @@ def collect_local_axes(
         try:
             load_covenant_rules()
             covenant_rules_ok = True
-        except Exception:
+        except Exception:  # noqa: BLE001 - Any rule loading failure must deny this cycle.
             covenant_rules_ok = False
 
     head = git_head if isinstance(git_head, str) else None
@@ -200,7 +201,7 @@ def collect_local_axes(
     freshness_ok = False
     if commit_time:
         try:
-            committed = datetime.fromisoformat(commit_time.replace("Z", "+00:00"))
+            committed = datetime.fromisoformat(commit_time)
             freshness_ok = (now - committed).days <= 365
         except ValueError:
             freshness_ok = False
@@ -570,9 +571,9 @@ def run_cycle(
 ) -> dict[str, Any]:
     """Run a two-round bounded cycle. Always returns; never promotes."""
 
-    clock = now or datetime.now(timezone.utc)
+    clock = now or datetime.now(UTC)
     if clock.tzinfo is None:
-        clock = clock.replace(tzinfo=timezone.utc)
+        clock = clock.replace(tzinfo=UTC)
     receipts = factory or ReceiptFactory(hmac_key=hmac_key)
     verify_key = hmac_key if hmac_key is not None else getattr(receipts, "_hmac_key", None)
     signed = verify_key is not None

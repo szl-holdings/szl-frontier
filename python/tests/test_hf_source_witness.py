@@ -253,8 +253,8 @@ class FrontierHfSourceWitnessTests(unittest.TestCase):
         ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         publisher = re.search(r"SHARED_PUBLISHER_SHA: ([0-9a-f]{40})\n", WORKFLOW.read_text(encoding="utf-8"))
         linter = re.search(r"SZL_DOT_GITHUB_SHA: ([0-9a-f]{40})\r?\n", ci)
-        self.assertIsNotNone(publisher)
-        self.assertIsNotNone(linter)
+        if publisher is None or linter is None:
+            self.fail("Missing publisher or linter commit pin")
         self.assertEqual(publisher.group(1), linter.group(1))
         for token in (
             "repository: szl-holdings/.github",

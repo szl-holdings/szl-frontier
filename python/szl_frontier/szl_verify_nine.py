@@ -20,7 +20,8 @@ A model, Jev distribution, HTTP 200, or arithmetic mean cannot ALLOW.
 from __future__ import annotations
 
 import math
-from typing import Any, Mapping, Sequence
+from collections.abc import Mapping, Sequence
+from typing import Any
 
 POLICY_TAU = 0.80
 FRONTIER_DEFAULT_TAU = 0.70

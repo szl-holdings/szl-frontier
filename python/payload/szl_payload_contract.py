@@ -200,7 +200,8 @@ def verify_git_item(item: dict[str, Any]) -> dict[str, Any]:
     need(digest(item.get("tree_sha"), SHA1), "GH_ROOT_TREE")
     need(type(item.get("default_branch")) is str and bool(item["default_branch"]), "GH_DEFAULT_BRANCH")
     entries = item.get("entries")
-    need(type(entries) is list and len(entries) <= MAX_ENTRIES, "GH_ENTRIES")
+    if type(entries) is not list or len(entries) > MAX_ENTRIES:
+        raise ContractError("GH_ENTRIES")
     seen: set[str] = set()
     directories = {"": item["tree_sha"]}
     children: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -254,7 +255,8 @@ def verify_hf_item(item: dict[str, Any], family: str) -> dict[str, Any]:
                 "content_review": "NOT_PERFORMED", "runtime": "NOT_VERIFIED"}
     need(digest(item.get("revision"), SHA1) and digest(item.get("revision_after"), SHA1), "HF_REVISION")
     entries = item.get("entries")
-    need(type(entries) is list and len(entries) <= MAX_ENTRIES, "HF_ENTRIES")
+    if type(entries) is not list or len(entries) > MAX_ENTRIES:
+        raise ContractError("HF_ENTRIES")
     seen: set[str] = set()
     dirs = {""}
     parents: set[str] = set()
@@ -317,7 +319,8 @@ def verify_receipt(receipt: dict[str, Any], lane: str, now: datetime) -> dict[st
     start, end = window(receipt, now)
     populations = receipt.get("populations")
     expected = {"github"} if lane == "github" else {"models", "datasets", "spaces", "kernels"}
-    need(type(populations) is dict and set(populations) == expected, "POPULATION_COVERAGE")
+    if type(populations) is not dict or set(populations) != expected:
+        raise ContractError("POPULATION_COVERAGE")
     output: dict[str, Any] = {}
     for family, population in sorted(populations.items()):
         need(type(population) is dict and type(population.get("items")) is list, "POPULATION_OBJECT")

@@ -12,9 +12,11 @@ import hashlib
 import json
 import re
 import time
-from datetime import datetime, timezone
+from collections.abc import Callable, Mapping
+from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path, PurePosixPath
-from typing import Any, Callable, Mapping
+from typing import Any
 from urllib.parse import quote, urlparse
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
@@ -30,18 +32,17 @@ EDGE_SOURCE_RETRY_ATTEMPTS = 2
 EDGE_SOURCE_RETRY_DELAY_SECONDS = 1.5
 
 
-def _with_bounded_source_retry(operation: "Callable[[], Any]") -> tuple[Any, int]:
+def _with_bounded_source_retry(operation: Callable[[], Any]) -> tuple[Any, int]:
     """Run one bounded retry of a read-only primary-source observation."""
-    last: BaseException | None = None
     for attempt in range(1, EDGE_SOURCE_RETRY_ATTEMPTS + 1):
         try:
             return operation(), attempt
-        except Exception as exc:  # transient provider failures get one retry
-            last = exc
-            if attempt < EDGE_SOURCE_RETRY_ATTEMPTS:
-                time.sleep(EDGE_SOURCE_RETRY_DELAY_SECONDS)
-    assert last is not None
-    raise last
+        except Exception:
+            if attempt == EDGE_SOURCE_RETRY_ATTEMPTS:
+                raise
+            time.sleep(EDGE_SOURCE_RETRY_DELAY_SECONDS)
+    raise AssertionError("At least one attempt is required")
+
 
 ARTIFACTS = (
     ("model", MODEL_ID, MODEL_REVISION, "compact-agent-model", ("szl-nemo", "szl-serve", "szl-forge"),
@@ -95,11 +96,12 @@ def release_id(repo_id: str) -> str:
 
 def edge_admissions() -> tuple[dict[str, Any], ...]:
     """Use the existing catalog schema and policy without granting execution."""
+    def gate(rid: str, suffix: str, title: str, scope: str, state: str, evidence: str) -> dict[str, str]:
+        return {"id": rid + "-" + suffix, "title": title, "scope": scope, "state": state, "evidence": evidence}
+
     rows = []
     for kind, repo, revision, category, owners, reason in ARTIFACTS:
         rid = release_id(repo)
-        def gate(suffix: str, title: str, scope: str, state: str, evidence: str) -> dict[str, str]:
-            return dict(id=rid + "-" + suffix, title=title, scope=scope, state=state, evidence=evidence)
         rows.append({
             "id": rid, "title": repo.split("/")[1], "publisher": "OpenBMB",
             "releasedAt": "2026-09-07", "category": category,
@@ -113,11 +115,11 @@ def edge_admissions() -> tuple[dict[str, Any], ...]:
             "sourceClaims": ["Primary model/dataset card and immutable repository revision observed on 2026-09-07.",
                              "Capabilities and quality are upstream claims until independently reproduced."],
             "gates": [
-                gate("source", "Immutable primary source recorded", "evaluation", "pass", source_url(kind, repo) + "/tree/" + revision),
-                gate("measured", "Pinned evaluation completed", "evaluation", "pending", "No live SZL model or training run has been performed by this intake."),
-                gate("rights", "Model and constituent data rights admitted", "production", "hold", "Record license and constituent-source review separately; metadata is not rights clearance."),
-                gate("quality", "Quality, latency and tool reliability reproduced", "production", "pending", "Require a pinned held-out suite, baseline comparison, runtime/image identity and measured results."),
-                gate("fallback", "Rollback and abstention verified", "production", "pending", "Unknown inputs fail closed; no new production default or autonomous tool authority."),
+                gate(rid, "source", "Immutable primary source recorded", "evaluation", "pass", source_url(kind, repo) + "/tree/" + revision),
+                gate(rid, "measured", "Pinned evaluation completed", "evaluation", "pending", "No live SZL model or training run has been performed by this intake."),
+                gate(rid, "rights", "Model and constituent data rights admitted", "production", "hold", "Record license and constituent-source review separately; metadata is not rights clearance."),
+                gate(rid, "quality", "Quality, latency and tool reliability reproduced", "production", "pending", "Require a pinned held-out suite, baseline comparison, runtime/image identity and measured results."),
+                gate(rid, "fallback", "Rollback and abstention verified", "production", "pending", "Unknown inputs fail closed; no new production default or autonomous tool authority."),
             ],
             # Deliberately no legacy baselineFingerprint. The legacy engine then
             # abstains from revision-only alerts. scan() owns content comparison.
@@ -248,8 +250,12 @@ def fetch_metadata(kind: str, repo_id: str, revision: str) -> Mapping[str, Any]:
 def scan(fetch: Callable[[str, str, str], Mapping[str, Any]] | None = None) -> dict[str, Any]:
     """Compare live inventories to pinned revisions; incomplete evidence is visible."""
     live = fetch is None
-    fetch = fetch or fetch_metadata
-    now = datetime.now(timezone.utc).isoformat()
+    read = fetch or fetch_metadata
+
+    def read_pair(kind: str, repo: str, revision: str) -> tuple[Mapping[str, Any], Mapping[str, Any]]:
+        return read(kind, repo, revision), read(kind, repo, "main")
+
+    now = datetime.now(UTC).isoformat()
     result: dict[str, Any] = {"schema": "szl.frontier.watch-output.v1", "live": live,
         "evaluatedThrough": now, "catalogEvaluatedAt": "2026-09-07T00:00:00Z",
         "sourceCount": len(ARTIFACTS), "successfulSources": 0, "sourceResults": [],
@@ -257,7 +263,7 @@ def scan(fetch: Callable[[str, str, str], Mapping[str, Any]] | None = None) -> d
     for kind, repo, revision, _, _, reason in ARTIFACTS:
         try:
             (baseline, current), attempts = _with_bounded_source_retry(
-                lambda: (fetch(kind, repo, revision), fetch(kind, repo, "main"))
+                partial(read_pair, kind, repo, revision)
             )
             if baseline.get("sha") != revision:
                 raise EdgeError("baseline revision mismatch")
@@ -274,7 +280,7 @@ def scan(fetch: Callable[[str, str, str], Mapping[str, Any]] | None = None) -> d
                     "fingerprint": digest({"repoId": repo, "identity": after}),
                     "reasons": ["Substantive artifact or license/config identity differs from the reviewed pin.", reason,
                                 "Evaluate only; no weight download, training, tool execution, or production promotion."]})
-        except Exception as exc:  # One inaccessible source must not conceal the other outcomes.
+        except Exception as exc:  # noqa: BLE001 - Record each provider failure and continue.
             # Avoid copying arbitrary upstream response text into public evidence.
             result["errors"].append({"repoId": repo, "errorType": type(exc).__name__, "message": "primary-source comparison incomplete", "attempts": EDGE_SOURCE_RETRY_ATTEMPTS})
             result["sourceResults"].append({"status": "error", "repoId": repo, "attempts": EDGE_SOURCE_RETRY_ATTEMPTS})

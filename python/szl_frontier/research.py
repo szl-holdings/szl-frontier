@@ -12,7 +12,7 @@ import json
 import math
 import re
 import subprocess
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -119,7 +119,7 @@ def _time(value: Any, label: str) -> datetime:
         parsed = datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
     except ValueError as exc:
         raise ResearchError(f"{label} must be UTC RFC 3339") from exc
-    return parsed.replace(tzinfo=timezone.utc)
+    return parsed.replace(tzinfo=UTC)
 
 
 def _relative(value: Any, label: str) -> PurePosixPath:
@@ -283,10 +283,10 @@ def evaluate_research(
     root = evidence_root.resolve()
     if not root.is_dir():
         raise ResearchError("evidence root is unavailable")
-    observed_at = now or datetime.now(timezone.utc)
+    observed_at = now or datetime.now(UTC)
     if observed_at.tzinfo is None:
         raise ResearchError("validation time must be timezone-aware")
-    observed_at = observed_at.astimezone(timezone.utc)
+    observed_at = observed_at.astimezone(UTC)
     proposal_raw = _read_bounded(root, proposal_path, "proposal", limit=MAX_JSON_BYTES)
     proposal = _load_json(proposal_raw)
     source, proposal_evidence = _proposal(root, proposal, observed_at, source_root)

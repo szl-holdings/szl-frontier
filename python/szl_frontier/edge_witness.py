@@ -11,9 +11,10 @@ import os
 import re
 import subprocess
 import tempfile
-from datetime import datetime, timezone
+from collections.abc import Mapping
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any
 
 SOURCE_REPOSITORY = "szl-holdings/szl-frontier"
 SHA40 = re.compile(r"[0-9a-f]{40}")
@@ -122,7 +123,7 @@ def make_witness(report: Any, context: Mapping[str, str], expected_pins: Mapping
     result = {
         "schema": "szl.frontier.edge-source-witness.v1",
         "source": dict(context), "codeSha256": dict(code_hashes),
-        "observedAt": datetime.now(timezone.utc).isoformat(),
+        "observedAt": datetime.now(UTC).isoformat(),
         "status": "PASS" if not errors else "INCOMPLETE",
         "validationErrors": errors, "observations": report,
         "metadataVerified": not errors, "runtimeVerified": False,
@@ -160,7 +161,7 @@ def main() -> int:
         hashes = {name: hashlib.sha256((root / name).read_bytes()).hexdigest()
                   for name in ("python/szl_frontier/edge_lane.py", "python/szl_frontier/edge_witness.py")}
         result = make_witness(scan(), context, {a[1]: a[2] for a in ARTIFACTS}, hashes)
-    except Exception as exc:  # Always replace a stale success; omit exception text from upstream.
+    except Exception as exc:  # noqa: BLE001 - Replace stale success even on unexpected provider errors.
         result = {"schema": "szl.frontier.edge-source-witness.v1", "status": "INCOMPLETE",
                   "metadataVerified": False, "runtimeVerified": False, "sealed": False,
                   "modelPerformanceVerified": False, "trainingAuthorized": False,

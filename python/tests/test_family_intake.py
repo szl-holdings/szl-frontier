@@ -8,6 +8,8 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 SPEC = importlib.util.spec_from_file_location('family_intake_tested', ROOT/'python/szl_frontier/family_intake.py')
+if SPEC is None or SPEC.loader is None:
+    raise ImportError("Missing family intake module loader")
 m = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(m)
 

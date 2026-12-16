@@ -28,7 +28,7 @@ WRITE_PURPOSES = frozenset({"evidence-write", "evaluation"})
 RECALL_PURPOSES = frozenset({"governed-recall", "policy-review"})
 INJECTION = re.compile(
     r"ignore (previous|all) instructions|system prompt|jailbreak|override[- ]covenant|you are now",
-    re.I,
+    re.IGNORECASE,
 )
 SENSITIVITY_RANK = {"public": 0, "internal": 1, "confidential": 2}
 

@@ -62,4 +62,4 @@ else:
     try:
         __version__ = package_version("szl-frontier-control-plane")
     except PackageNotFoundError:
-        __version__ = "0.6.1"
+        __version__ = "0+unknown"

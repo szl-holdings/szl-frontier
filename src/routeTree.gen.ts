@@ -17,13 +17,13 @@ import { Route as FrontierRouteImport } from './routes/frontier'
 import { Route as GatesRouteImport } from './routes/gates'
 import { Route as HarborRouteImport } from './routes/harbor'
 import { Route as HealthzRouteImport } from './routes/healthz'
-import { Route as ReadyzRouteImport } from './routes/readyz'
 import { Route as IngestRouteImport } from './routes/ingest'
 import { Route as IntelRouteImport } from './routes/intel'
 import { Route as MemoryRouteImport } from './routes/memory'
 import { Route as MeshRouteImport } from './routes/mesh'
 import { Route as ModelsRouteImport } from './routes/models'
 import { Route as ProofRouteImport } from './routes/proof'
+import { Route as ReadyzRouteImport } from './routes/readyz'
 import { Route as ApiActionPreviewRouteImport } from './routes/api/action-preview'
 import { Route as ApiAgentStateRouteImport } from './routes/api/agent-state'
 import { Route as ApiCodexRouteImport } from './routes/api/codex'
@@ -80,11 +80,6 @@ const HealthzRoute = HealthzRouteImport.update({
   path: '/healthz',
   getParentRoute: () => rootRouteImport,
 } as any)
-const ReadyzRoute = ReadyzRouteImport.update({
-  id: '/readyz',
-  path: '/readyz',
-  getParentRoute: () => rootRouteImport,
-} as any)
 const IngestRoute = IngestRouteImport.update({
   id: '/ingest',
   path: '/ingest',
@@ -113,6 +108,11 @@ const ModelsRoute = ModelsRouteImport.update({
 const ProofRoute = ProofRouteImport.update({
   id: '/proof',
   path: '/proof',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ReadyzRoute = ReadyzRouteImport.update({
+  id: '/readyz',
+  path: '/readyz',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiActionPreviewRoute = ApiActionPreviewRouteImport.update({
@@ -200,13 +200,13 @@ export interface FileRoutesByFullPath {
   '/gates': typeof GatesRoute
   '/harbor': typeof HarborRoute
   '/healthz': typeof HealthzRoute
-  '/readyz': typeof ReadyzRoute
   '/ingest': typeof IngestRoute
   '/intel': typeof IntelRoute
   '/memory': typeof MemoryRoute
   '/mesh': typeof MeshRoute
   '/models': typeof ModelsRoute
   '/proof': typeof ProofRoute
+  '/readyz': typeof ReadyzRoute
   '/api/action-preview': typeof ApiActionPreviewRoute
   '/api/agent-state': typeof ApiAgentStateRoute
   '/api/codex': typeof ApiCodexRoute
@@ -232,13 +232,13 @@ export interface FileRoutesByTo {
   '/gates': typeof GatesRoute
   '/harbor': typeof HarborRoute
   '/healthz': typeof HealthzRoute
-  '/readyz': typeof ReadyzRoute
   '/ingest': typeof IngestRoute
   '/intel': typeof IntelRoute
   '/memory': typeof MemoryRoute
   '/mesh': typeof MeshRoute
   '/models': typeof ModelsRoute
   '/proof': typeof ProofRoute
+  '/readyz': typeof ReadyzRoute
   '/api/action-preview': typeof ApiActionPreviewRoute
   '/api/agent-state': typeof ApiAgentStateRoute
   '/api/codex': typeof ApiCodexRoute
@@ -265,13 +265,13 @@ export interface FileRoutesById {
   '/gates': typeof GatesRoute
   '/harbor': typeof HarborRoute
   '/healthz': typeof HealthzRoute
-  '/readyz': typeof ReadyzRoute
   '/ingest': typeof IngestRoute
   '/intel': typeof IntelRoute
   '/memory': typeof MemoryRoute
   '/mesh': typeof MeshRoute
   '/models': typeof ModelsRoute
   '/proof': typeof ProofRoute
+  '/readyz': typeof ReadyzRoute
   '/api/action-preview': typeof ApiActionPreviewRoute
   '/api/agent-state': typeof ApiAgentStateRoute
   '/api/codex': typeof ApiCodexRoute
@@ -299,13 +299,13 @@ export interface FileRouteTypes {
     | '/gates'
     | '/harbor'
     | '/healthz'
-    | '/readyz'
     | '/ingest'
     | '/intel'
     | '/memory'
     | '/mesh'
     | '/models'
     | '/proof'
+    | '/readyz'
     | '/api/action-preview'
     | '/api/agent-state'
     | '/api/codex'
@@ -331,13 +331,13 @@ export interface FileRouteTypes {
     | '/gates'
     | '/harbor'
     | '/healthz'
-    | '/readyz'
     | '/ingest'
     | '/intel'
     | '/memory'
     | '/mesh'
     | '/models'
     | '/proof'
+    | '/readyz'
     | '/api/action-preview'
     | '/api/agent-state'
     | '/api/codex'
@@ -363,13 +363,13 @@ export interface FileRouteTypes {
     | '/gates'
     | '/harbor'
     | '/healthz'
-    | '/readyz'
     | '/ingest'
     | '/intel'
     | '/memory'
     | '/mesh'
     | '/models'
     | '/proof'
+    | '/readyz'
     | '/api/action-preview'
     | '/api/agent-state'
     | '/api/codex'
@@ -396,13 +396,13 @@ export interface RootRouteChildren {
   GatesRoute: typeof GatesRoute
   HarborRoute: typeof HarborRoute
   HealthzRoute: typeof HealthzRoute
-  ReadyzRoute: typeof ReadyzRoute
   IngestRoute: typeof IngestRoute
   IntelRoute: typeof IntelRoute
   MemoryRoute: typeof MemoryRoute
   MeshRoute: typeof MeshRoute
   ModelsRoute: typeof ModelsRoute
   ProofRoute: typeof ProofRoute
+  ReadyzRoute: typeof ReadyzRoute
   ApiActionPreviewRoute: typeof ApiActionPreviewRoute
   ApiAgentStateRoute: typeof ApiAgentStateRoute
   ApiCodexRoute: typeof ApiCodexRoute
@@ -478,13 +478,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof HealthzRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/readyz': {
-      id: '/readyz'
-      path: '/readyz'
-      fullPath: '/readyz'
-      preLoaderRoute: typeof ReadyzRouteImport
-      parentRoute: typeof rootRouteImport
-    }
     '/ingest': {
       id: '/ingest'
       path: '/ingest'
@@ -525,6 +518,13 @@ declare module '@tanstack/react-router' {
       path: '/proof'
       fullPath: '/proof'
       preLoaderRoute: typeof ProofRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/readyz': {
+      id: '/readyz'
+      path: '/readyz'
+      fullPath: '/readyz'
+      preLoaderRoute: typeof ReadyzRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/action-preview': {
@@ -644,13 +644,13 @@ const rootRouteChildren: RootRouteChildren = {
   GatesRoute: GatesRoute,
   HarborRoute: HarborRoute,
   HealthzRoute: HealthzRoute,
-  ReadyzRoute: ReadyzRoute,
   IngestRoute: IngestRoute,
   IntelRoute: IntelRoute,
   MemoryRoute: MemoryRoute,
   MeshRoute: MeshRoute,
   ModelsRoute: ModelsRoute,
   ProofRoute: ProofRoute,
+  ReadyzRoute: ReadyzRoute,
   ApiActionPreviewRoute: ApiActionPreviewRoute,
   ApiAgentStateRoute: ApiAgentStateRoute,
   ApiCodexRoute: ApiCodexRoute,

@@ -16,8 +16,9 @@ import hashlib
 import json
 import re
 import sys
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any
 from urllib.parse import urlsplit
 
 MAX_INPUT = 2 * 1024 * 1024
@@ -102,6 +103,26 @@ def verify_pin_receipt(pins: Mapping[str, Any]) -> str:
     return actual
 
 
+def _check_acyclic(
+    release_id: str, closure: set[str], index: dict[tuple[str, str], dict[str, Any]]
+) -> None:
+    visiting: set[str] = set()
+    visited: set[str] = set()
+
+    def visit(name: str) -> None:
+        require(name not in visiting, "CYCLIC_BASE_MODEL")
+        if name in visited:
+            return
+        visiting.add(name)
+        for base in index[(release_id, name)].get("baseModel") or []:
+            visit(base)
+        visiting.remove(name)
+        visited.add(name)
+
+    for name in sorted(closure):
+        visit(name)
+
+
 def compile_plan(wave: Mapping[str, Any], pins: Mapping[str, Any]) -> dict[str, Any]:
     require(wave.get("schema") == "szl.frontier.integration-wave.v1", "WAVE_SCHEMA")
     require(isinstance(wave.get("wave"), str) and bool(wave["wave"]), "WAVE_ID")
@@ -179,21 +200,7 @@ def compile_plan(wave: Mapping[str, Any], pins: Mapping[str, Any]) -> dict[str, 
                 if base not in closure:
                     closure.add(base)
                     pending.append(base)
-        visiting: set[str] = set()
-        visited: set[str] = set()
-
-        def visit(name: str) -> None:
-            require(name not in visiting, "CYCLIC_BASE_MODEL")
-            if name in visited:
-                return
-            visiting.add(name)
-            for base in index[(release_id, name)].get("baseModel") or []:
-                visit(base)
-            visiting.remove(name)
-            visited.add(name)
-
-        for name in sorted(closure):
-            visit(name)
+        _check_acyclic(release_id, closure, index)
         scoped = {name for rid, name in index if rid == release_id}
         require(scoped == closure, "UNDECLARED_PIN_ARTIFACT")
         require(index[(release_id, primary)]["role"] in {"primary", "primary-quantized"}, "PRIMARY_ROLE_MISMATCH")

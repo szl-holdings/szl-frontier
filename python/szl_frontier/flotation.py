@@ -7,8 +7,8 @@ and prior.py so the public skill folder does not depend on this package.
 from __future__ import annotations
 
 import importlib.util
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Sequence
 
 from .domain import FrontierError
 

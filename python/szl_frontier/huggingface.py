@@ -21,7 +21,7 @@ from typing import Protocol
 from urllib.parse import parse_qsl, quote, urlencode, urljoin, urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from .domain import FrontierError, FrontierRelease, HF_ORIGIN, SourceSnapshot
+from .domain import HF_ORIGIN, FrontierError, FrontierRelease, SourceSnapshot
 from .watch_materiality import WatchError, hub_snapshot
 
 DEFAULT_TIMEOUT_SECONDS = 20.0
@@ -88,7 +88,7 @@ class StdlibTransport:
         )
         try:
             opener = build_opener(_HuggingFaceRedirectHandler())
-            with opener.open(request, timeout=self.timeout_seconds) as response:  # noqa: S310 - allow-listed URL
+            with opener.open(request, timeout=self.timeout_seconds) as response:
                 final_url = response.geturl()
                 _require_hf_url(final_url)
                 length = response.headers.get("Content-Length")

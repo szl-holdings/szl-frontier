@@ -9,7 +9,8 @@ move the served revision. Equal SHAs are REACHABLE. They are not LIVE.
 from __future__ import annotations
 
 import re
-from typing import Any, Mapping
+from collections.abc import Mapping
+from typing import Any
 
 SCHEMA_IN = "szl.frontier.publication-observation.v1"
 SCHEMA_OUT = "szl.frontier.publication-lag.v1"

@@ -8,15 +8,16 @@ and regression metrics only. It does not make provider calls or grant promotion.
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Mapping, Protocol, Sequence
+from typing import Any, Protocol
 
 from .refinement import (
+    RECEIPT_SCHEMA,
     AlloyRefinementEngine,
     BranchOutcome,
     RefinementBoundaryError,
     RefinementResult,
-    RECEIPT_SCHEMA,
     SolutionCandidate,
     canonical_bytes,
     normalize_answer,

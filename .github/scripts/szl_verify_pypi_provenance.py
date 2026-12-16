@@ -1,106 +1,112 @@
-#!/usr/bin/env python3
-"""Verify that every PyPI file for a release has matching PEP 740 provenance."""
+"""Verify both registry downloads against the staged files and Sigstore identity."""
+
 from __future__ import annotations
 
-import argparse
-import base64
 import hashlib
 import json
-import urllib.request
+import os
+import time
 from pathlib import Path
-from urllib.parse import quote
+from urllib.error import HTTPError
+from urllib.parse import urlsplit
+from urllib.request import urlopen
+
+from pypi_attestations import Distribution, GitHubPublisher, Provenance
+from sigstore.verify.policy import (
+    AllOf,
+    GitHubWorkflowSHA,
+    GitHubWorkflowTrigger,
+    Identity,
+)
+from szl_reproducibility_gate import PROJECT, REPO
+
+WORKFLOW = "publish-pypi.yml"
+PUBLISH = "https://docs.pypi.org/attestations/publish/v1"
 
 
-def get_json(url: str) -> dict:
-    request = urllib.request.Request(url, headers={"User-Agent": "szl-pypi-provenance-gate/1"})
-    with urllib.request.urlopen(request, timeout=30) as response:
-        return json.loads(response.read())
+def fetch(url: str) -> bytes:
+    for attempt in range(6):
+        try:
+            with urlopen(url, timeout=25) as response:
+                return response.read()
+        except HTTPError as exc:
+            if attempt == 5 or exc.code not in (404, 429, 502, 503, 504):
+                raise
+            time.sleep(2**attempt)
+    raise RuntimeError("Registry unavailable")
 
 
-def find_subject_digests(value: object) -> set[str]:
-    found: set[str] = set()
-    if isinstance(value, dict):
-        subject = value.get("subject")
-        if isinstance(subject, list):
-            for item in subject:
-                if isinstance(item, dict):
-                    digest = item.get("digest")
-                    if isinstance(digest, dict):
-                        sha = digest.get("sha256")
-                        if isinstance(sha, str):
-                            found.add(sha)
-        for child in value.values():
-            found.update(find_subject_digests(child))
-    elif isinstance(value, list):
-        for child in value:
-            found.update(find_subject_digests(child))
-    return found
+def verify(raw: bytes, filename: str, digest: str, version: str, sha: str) -> None:
+    provenance = Provenance.model_validate_json(raw)
+    trusted = GitHubPublisher(repository=REPO, workflow=WORKFLOW, environment="pypi")
+    workflow = (
+        f"https://github.com/{REPO}/.github/workflows/{WORKFLOW}@refs/tags/v{version}"
+    )
+    policy = AllOf(
+        [
+            Identity(
+                identity=workflow, issuer="https://token.actions.githubusercontent.com"
+            ),
+            GitHubWorkflowSHA(sha),
+            GitHubWorkflowTrigger("release"),
+        ]
+    )
+    dist = Distribution(name=filename, digest=digest)
+    for bundle in provenance.attestation_bundles:
+        if bundle.publisher == trusted:
+            for attestation in bundle.attestations:
+                predicate, _ = attestation.verify(policy, dist)
+                if predicate == PUBLISH:
+                    return
+    raise ValueError(
+        f"No verified publication from the expected publisher for {filename}"
+    )
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--project", required=True)
-    parser.add_argument("--version", required=True)
-    parser.add_argument("--out", default="pypi-provenance.json")
-    arguments = parser.parse_args()
-
-    project = arguments.project.lower().replace("_", "-")
-    metadata = get_json(
-        f"https://pypi.org/pypi/{quote(project)}/{quote(arguments.version)}/json"
-    )
-    files = metadata.get("urls") or []
-    if not files:
-        raise SystemExit(f"No PyPI files found for {project}=={arguments.version}")
-
-    results = []
-    for file_info in files:
-        filename = file_info["filename"]
-        expected = file_info.get("digests", {}).get("sha256")
-        if not isinstance(expected, str):
-            raise SystemExit(f"{filename}: PyPI did not return a sha256 digest")
-        provenance_url = (
-            "https://pypi.org/integrity/"
-            f"{quote(project)}/{quote(arguments.version)}/{quote(filename)}/provenance"
+    version = os.environ["VERSION"]
+    sha = os.environ["GITHUB_SHA"]
+    files = json.loads(os.environ["EXPECTED_FILES"])
+    metadata = json.loads(fetch(f"https://pypi.org/pypi/{PROJECT}/{version}/json"))
+    if (
+        metadata["info"]["version"] != version
+        or len(metadata["urls"]) != 2
+        or {f["filename"] for f in metadata["urls"]} != set(files)
+    ):
+        raise ValueError("Unexpected PyPI release inventory")
+    verified = []
+    for item in metadata["urls"]:
+        name = item["filename"]
+        url = urlsplit(item["url"])
+        if (
+            item["yanked"]
+            or item["digests"]["sha256"] != files[name]
+            or url.scheme != "https"
+            or url.netloc != "files.pythonhosted.org"
+            or hashlib.sha256(fetch(item["url"])).hexdigest() != files[name]
+        ):
+            raise ValueError(f"Yanked or mismatched distribution {name}")
+        endpoint = f"https://pypi.org/integrity/{PROJECT}/{version}/{name}/provenance"
+        raw = fetch(endpoint)
+        verify(raw, name, files[name], version, sha)
+        verified.append(
+            {
+                "filename": name,
+                "sha256": files[name],
+                "provenance_url": endpoint,
+                "provenance_sha256": hashlib.sha256(raw).hexdigest(),
+            }
         )
-        provenance = get_json(provenance_url)
-        bundles = provenance.get("attestation_bundles")
-        if not isinstance(bundles, list) or not bundles:
-            raise SystemExit(f"{filename}: no PEP 740 attestation bundle")
-        subjects = find_subject_digests(provenance)
-        for bundle in bundles:
-            for attestation in bundle.get("attestations", []):
-                envelope = attestation.get("envelope", {})
-                statement = envelope.get("statement")
-                if isinstance(statement, str):
-                    decoded = base64.b64decode(statement)
-                    subjects.update(find_subject_digests(json.loads(decoded)))
-        if expected not in subjects:
-            raise SystemExit(
-                f"{filename}: provenance subjects {sorted(subjects)} do not include "
-                f"PyPI digest {expected}"
-            )
-        result = {
-            "filename": filename,
-            "sha256": expected,
-            "provenance_url": provenance_url,
-            "provenance_sha256": hashlib.sha256(
-                json.dumps(provenance, sort_keys=True).encode("utf-8")
-            ).hexdigest(),
-            "attestation_bundles": len(bundles),
-            "subject_digest_match": True,
-        }
-        results.append(result)
-
-    receipt = {
-        "schema": "szl.pypi-provenance/v1",
-        "project": project,
-        "version": arguments.version,
-        "files": results,
+    result = {
+        "schema": "szl.pypi-provenance/v2",
+        "project": PROJECT,
+        "version": version,
+        "source_sha": sha,
+        "files": verified,
         "status": "PASS",
     }
-    Path(arguments.out).write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
-    print(json.dumps(receipt, indent=2))
-    print("PyPI provenance gate PASS", flush=True)
+    Path("pypi-provenance.json").write_text(json.dumps(result, indent=2) + "\n")
+    print(json.dumps(result, indent=2))
 
 
 if __name__ == "__main__":
