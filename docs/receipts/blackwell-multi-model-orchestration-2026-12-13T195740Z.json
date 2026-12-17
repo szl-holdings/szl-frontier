@@ -1,7 +1,7 @@
 {
   "schema": "szl.frontier.receipt-envelope/v1",
   "kind": "cycle",
-  "digestSha256": "a565bb6bef71623f814ae407a1635fbc7422e8e051f1d77604d189e64ee69a99",
+  "digestSha256": "707945b3020f0d3814f40651b0367f0d1eb0a877292a3d428dfdc2589e4aee1c",
   "producedAt": "2026-12-13T19:57:40.357819+00:00",
   "productionAuthorization": false,
   "authority": "NONE",
