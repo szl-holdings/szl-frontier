@@ -1,0 +1,145 @@
+{
+  "schema_version": "szl.quartet.graph.v1",
+  "graph_id": "szl-quartet-math-graph",
+  "title": "SZL Quartet Math Graph",
+  "authority": {
+    "github_source": "https://github.com/szl-holdings/szl-frontier",
+    "huggingface_target": "SZLHOLDINGS",
+    "status": "proposal"
+  },
+  "quartet": [
+    {
+      "id": "navigator",
+      "name": "Navigator",
+      "responsibility": "Decompose the dependency graph and select the next admissible step."
+    },
+    {
+      "id": "builder",
+      "name": "Builder",
+      "responsibility": "Produce the formal proof, implementation, or experiment artifact."
+    },
+    {
+      "id": "referee",
+      "name": "Referee",
+      "responsibility": "Independently check claims, dependencies, and counterexamples."
+    },
+    {
+      "id": "witness",
+      "name": "Witness",
+      "responsibility": "Freeze inputs, record attribution, hash outputs, and issue the receipt."
+    }
+  ],
+  "nodes": [
+    {
+      "id": "kollar_singularities",
+      "label": "Kollár: singularities of MMP",
+      "kind": "foundation",
+      "status": "proposed"
+    },
+    {
+      "id": "stacks_formalized",
+      "label": "Stacks Project: fully formalized",
+      "kind": "foundation",
+      "status": "proposed"
+    },
+    {
+      "id": "esnault_viehweg",
+      "label": "Esnault–Viehweg: vanishing theorems",
+      "kind": "foundation",
+      "status": "proposed"
+    },
+    {
+      "id": "lazarsfeld_positivity",
+      "label": "Lazarsfeld: positivity and linear series",
+      "kind": "foundation",
+      "status": "proposed"
+    },
+    {
+      "id": "kollar_mori_resolution",
+      "label": "Kollár–Mori: strong log resolution",
+      "kind": "theorem",
+      "status": "proposed"
+    },
+    {
+      "id": "flips_abundance",
+      "label": "Flips and abundance",
+      "kind": "theorem",
+      "status": "proposed"
+    },
+    {
+      "id": "section_extension",
+      "label": "Extension of sections and inductive flip step",
+      "kind": "theorem",
+      "status": "proposed"
+    },
+    {
+      "id": "bchm",
+      "label": "BCHM: main dimension induction",
+      "kind": "milestone",
+      "status": "proposed"
+    },
+    {
+      "id": "receipt_gate",
+      "label": "SZL receipt gate",
+      "kind": "governance",
+      "status": "designed"
+    }
+  ],
+  "edges": [
+    [
+      "kollar_singularities",
+      "kollar_mori_resolution"
+    ],
+    [
+      "stacks_formalized",
+      "kollar_mori_resolution"
+    ],
+    [
+      "esnault_viehweg",
+      "section_extension"
+    ],
+    [
+      "lazarsfeld_positivity",
+      "section_extension"
+    ],
+    [
+      "kollar_mori_resolution",
+      "flips_abundance"
+    ],
+    [
+      "flips_abundance",
+      "section_extension"
+    ],
+    [
+      "section_extension",
+      "bchm"
+    ],
+    [
+      "bchm",
+      "receipt_gate"
+    ],
+    [
+      "navigator",
+      "kollar_singularities"
+    ],
+    [
+      "builder",
+      "section_extension"
+    ],
+    [
+      "referee",
+      "bchm"
+    ],
+    [
+      "witness",
+      "receipt_gate"
+    ]
+  ],
+  "promotion_gates": [
+    "source_revision_pinned",
+    "node_status_explicit",
+    "independent_referee_pass",
+    "receipt_hash_and_attribution",
+    "replay_or_formal_check"
+  ]
+}
