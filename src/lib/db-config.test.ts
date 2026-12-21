@@ -117,7 +117,7 @@ if (isMainThread) register(import.meta.url);
   const run = (extra: Record<string, string>, source: string) =>
     spawnSync(
       process.execPath,
-      ["--experimental-strip-types", "--import", tmpHook, "--input-type=module", "--eval", source],
+      ["--experimental-strip-types", "--import", pathToFileURL(tmpHook).href, "--input-type=module", "--eval", source],
       {
         env: {
           PATH: process.env.PATH,
