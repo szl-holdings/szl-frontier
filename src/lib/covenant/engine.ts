@@ -7,6 +7,7 @@ import {
   evaluateWrite,
   nextSensitivity,
   POLICY_BUNDLE_ID,
+  RANK,
 } from "./policy";
 import { sha256Hex } from "./sha256";
 import type {
@@ -63,6 +64,20 @@ type SearchInput = {
   memoryClasses?: MemoryClass[];
   topK?: number;
   minProvenance?: "none" | "hashed";
+};
+
+type CompileInput = {
+  identity: Identity;
+  sources: string[];
+  content: string;
+  memoryClass?: MemoryClass;
+  /** Never trusted: if present it must equal the gateway-observed source root
+   * or the COMPILE is refused (recording independence, SPEC 6.1.4). */
+  suppliedSourceRoot?: string;
+  /** Digest of an invalidated COMPILE receipt, recorded when a tombstoned
+   * source set is re-compiled (SPEC 6.1.3). */
+  supersedes?: string;
+  requestId?: string;
 };
 
 export class CovenantEngine {
@@ -409,6 +424,191 @@ export class CovenantEngine {
     return { allowed: true, hits, rejected, receipt };
   }
 
+  /** Least upper bound over source sensitivities, fail-closed to "secret"
+   * (the lattice TOP) when any value is unknown or unmapped (SPEC 6.1.1). */
+  private lubSensitivity(values: Sensitivity[]): Sensitivity {
+    let best: Sensitivity | null = null;
+    for (const value of values) {
+      const rank = RANK[value];
+      if (rank === undefined) return "secret";
+      if (best === null || rank > RANK[best]) best = value;
+    }
+    return best ?? "secret";
+  }
+
+  /** Deterministic SHA-256 binary Merkle root over the engine's own recorded
+   * content digests (leaves re-hashed; odd levels duplicate the last leaf).
+   * The gateway observes the source set; the agent never supplies it. */
+  private async compileMerkleRoot(digests: string[]): Promise<string> {
+    let level = await Promise.all(digests.map((digest) => sha256Hex(digest)));
+    while (level.length > 1) {
+      if (level.length % 2) level = [...level, level[level.length - 1]];
+      const next: string[] = [];
+      for (let i = 0; i < level.length; i += 2) {
+        next.push(await sha256Hex(level[i] + level[i + 1]));
+      }
+      level = next;
+    }
+    return level[0];
+  }
+
+  async compile(input: CompileInput): Promise<WriteResult> {
+    // Capture at submission, before waiting for an earlier operation.
+    const owned = ownJson({
+      ...input,
+      memoryClass: input.memoryClass ?? "evidence_memory",
+      suppliedSourceRoot: input.suppliedSourceRoot ?? null,
+      supersedes: input.supersedes ?? null,
+      requestId: input.requestId ?? rid("req"),
+    });
+    return this.transact((draft) => draft.compileTransaction(owned));
+  }
+
+  private async compileTransaction(input: CompileInput): Promise<WriteResult> {
+    const trace: WriteState[] = ["RECEIVED"];
+    const ordered = [...new Set(input.sources)].sort();
+
+    const refuse = async (reason: string, rejectedIds: string[] = []): Promise<WriteResult> => {
+      trace.push("POLICY_DENIED", "RECEIPT_SEALED");
+      const receipt = await this.seal({
+        kind: "policy-decision",
+        operation: "memory.compile",
+        effect: "none",
+        allowed: false,
+        identity: input.identity,
+        memoryIds: [],
+        rejectedIds,
+        reason,
+      });
+      this.pushMesh(input.identity.agentId, "memory.compile", false, reason);
+      return { allowed: false, receipt, trace, reason };
+    };
+
+    if (!input.content.trim()) return refuse("empty content");
+    if (!ordered.length) return refuse("COMPILE over an empty source set refused");
+
+    // (1) Gateway-observed source set: every source must be an active,
+    // same-tenant memory this engine receipted. materialize() honors expiry.
+    const sourceRecords: MemoryRecord[] = [];
+    for (const id of ordered) {
+      const mem = this.memories.find((m) => m.id === id);
+      if (
+        !mem ||
+        mem.envelope.tenantId !== input.identity.tenantId ||
+        this.materialize(mem).lifecycle !== "active"
+      ) {
+        return refuse(
+          `source ${id} is not an active admitted memory for tenant ${input.identity.tenantId}; source sets are gateway-observed`,
+          [id],
+        );
+      }
+      sourceRecords.push(mem);
+    }
+    trace.push("VALIDATED");
+
+    // (2) Recording independence: the committed root is computed from the
+    // engine's own content digests in sorted-id order. An agent-supplied
+    // root is never trusted; a mismatch is refused and receipted.
+    const sourceRoot = await this.compileMerkleRoot(sourceRecords.map((m) => m.envelope.contentSha256));
+    if (input.suppliedSourceRoot && input.suppliedSourceRoot !== sourceRoot) {
+      return refuse(
+        "recording independence: agent-supplied source root does not match the gateway-observed source set",
+        ordered,
+      );
+    }
+
+    // (3) Ceiling inheritance: LUB over source labels, fail-closed to TOP.
+    // Retention ceiling binding: expire no later than the earliest source.
+    const ceiling = this.lubSensitivity(sourceRecords.map((m) => m.envelope.sensitivity));
+    const epochs = sourceRecords
+      .map((m) => m.envelope.expiresAt)
+      .filter((value): value is string => Boolean(value));
+    const expiresAt = epochs.length ? epochs.reduce((a, b) => (a < b ? a : b)) : null;
+
+    const decision = evaluateWrite({
+      identity: input.identity,
+      tenantId: input.identity.tenantId,
+      securityDomain: input.identity.securityDomain,
+      memoryClass: input.memoryClass ?? "evidence_memory",
+      sensitivity: ceiling,
+    });
+    if (!decision.allowed) return refuse(decision.reason, ordered);
+    trace.push("POLICY_ALLOWED");
+
+    const classified = this.classify(input.content, ceiling, input.memoryClass ?? "evidence_memory");
+    const sensitivity = nextSensitivity(ceiling, classified.sensitivity);
+    trace.push("CONTENT_CLASSIFIED");
+
+    const contentSha256 = await sha256Hex(input.content.trim());
+    const tokens = tokenize(input.content);
+    const vector = embed(tokens);
+    trace.push("CANONICALIZED_AND_HASHED");
+
+    const createdAt = nowIso();
+    const envelope: MemoryEnvelope = {
+      schemaVersion: "szl-memory/2.0",
+      requestId: input.requestId ?? rid("req"),
+      tenantId: input.identity.tenantId,
+      securityDomain: input.identity.securityDomain,
+      subjectId: input.identity.subjectId,
+      agentId: input.identity.agentId,
+      runId: input.identity.runId,
+      purpose: input.identity.purpose,
+      memoryClass: classified.memoryClass,
+      sensitivity,
+      retentionPolicy: "compile-inherited",
+      content: input.content.trim(),
+      contentSha256,
+      sourceRefs: ordered,
+      embeddingProvider: "szl-local",
+      embeddingModel: "lexhash",
+      embeddingDimension: EMBED_DIM,
+      embeddingRevision: this.embeddingRevision,
+      policyBundleId: this.policyBundleId,
+      policyBundleSha256: this.policyBundleSha256,
+      createdAt,
+      expiresAt,
+    };
+
+    const memory: MemoryRecord = {
+      id: rid("mem"),
+      envelope,
+      lifecycle: classified.lifecycle,
+      indexed: false,
+      vector,
+      tokens,
+      createdAt,
+      updatedAt: createdAt,
+      compiledFrom: ordered,
+    };
+    this.memories = [...this.memories, memory];
+    trace.push("RECORD_COMMITTED", "INDEX_PENDING");
+
+    if (classified.lifecycle === "active") {
+      memory.indexed = true;
+      memory.updatedAt = nowIso();
+      trace.push("INDEXED");
+    }
+
+    trace.push("RECEIPT_SEALED");
+    const receipt = await this.seal({
+      kind: "compile-effect",
+      operation: "memory.compile",
+      effect:
+        classified.lifecycle === "quarantined"
+          ? `quarantined ${memory.id} — compiled from ${ordered.length} source(s), not searchable`
+          : `compiled ${memory.id} from ${ordered.length} source(s), ceiling ${sensitivity}, root ${sourceRoot.slice(0, 12)}${input.supersedes ? `, superseding ${input.supersedes}` : ""}`,
+      allowed: true,
+      identity: input.identity,
+      memoryIds: [memory.id],
+      rejectedIds: [],
+      reason: classified.note,
+    });
+    memory.compileReceiptHash = receipt.hash;
+    this.pushMesh(input.identity.agentId, "memory.compile", true, receipt.effect);
+    return { allowed: true, memory, receipt, trace, reason: classified.note };
+  }
+
   async mutateLifecycle(
     identity: Identity,
     memoryId: string,
@@ -479,6 +679,31 @@ export class CovenantEngine {
       rejectedIds: [],
       reason: "authoritative lifecycle applied before de-index",
     });
+    // Tombstone propagation (Memory Covenant SPEC 6.1.3): a source leaving the
+    // active set invalidates every COMPILE artifact derived from it. Each
+    // derived artifact is expired with its own receipt naming the invalidated
+    // COMPILE receipt — nothing is deleted without a trace. A propagation
+    // receipt that cannot be sealed rejects the whole transaction, rolling
+    // the lifecycle mutation back too: no partial propagation ever publishes.
+    const dependents = this.memories.filter(
+      (m) => m.id !== memoryId && m.lifecycle === "active" && (m.compiledFrom ?? []).includes(memoryId),
+    );
+    for (const dep of dependents) {
+      dep.lifecycle = "expired";
+      dep.indexed = false;
+      dep.updatedAt = nowIso();
+      const propagation = await this.seal({
+        kind: "deletion-effect",
+        operation: "memory.compile-propagation",
+        effect: `expired ${dep.id} — tombstone propagation from source ${memoryId}; invalidated compile ${dep.compileReceiptHash ?? "unavailable"}`,
+        allowed: true,
+        identity,
+        memoryIds: [dep.id],
+        rejectedIds: [],
+        reason: `source ${memoryId} left the active set; derived artifact expired with a receipt`,
+      });
+      this.pushMesh(identity.agentId, "memory.compile-propagation", true, propagation.effect);
+    }
     this.pushMesh(identity.agentId, operation, true, receipt.effect);
     return { allowed: true, receipt, reason: receipt.reason, memory: mem };
   }
