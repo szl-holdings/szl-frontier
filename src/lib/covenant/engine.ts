@@ -70,13 +70,13 @@ type CompileInput = {
   identity: Identity;
   sources: string[];
   content: string;
-  memoryClass?: MemoryClass;
+  memoryClass?: MemoryClass | null;
   /** Never trusted: if present it must equal the gateway-observed source root
    * or the COMPILE is refused (recording independence, SPEC 6.1.4). */
-  suppliedSourceRoot?: string;
+  suppliedSourceRoot?: string | null;
   /** Digest of an invalidated COMPILE receipt, recorded when a tombstoned
    * source set is re-compiled (SPEC 6.1.3). */
-  supersedes?: string;
+  supersedes?: string | null;
   requestId?: string;
 };
 
