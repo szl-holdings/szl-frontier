@@ -31,6 +31,7 @@ export type Lifecycle = "active" | "tombstoned" | "expired" | "quarantined";
 export type ReceiptKind =
   | "policy-decision"
   | "write-effect"
+  | "compile-effect"
   | "retrieval-result"
   | "deletion-effect"
   | "index-reconciliation"
@@ -97,6 +98,12 @@ export interface MemoryRecord {
   tokens: string[];
   createdAt: string;
   updatedAt: string;
+  /** COMPILE lineage (Memory Covenant SPEC 6/6.1): the source memory ids this
+   * artifact was receipted as derived from. Absent on plain writes. */
+  compiledFrom?: string[];
+  /** Hash of the COMPILE receipt that admitted this artifact; named by the
+   * tombstone-propagation receipt when a source leaves the active set. */
+  compileReceiptHash?: string;
 }
 
 export interface Receipt {
