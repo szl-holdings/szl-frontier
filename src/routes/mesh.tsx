@@ -1,6 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useState } from "react";
 import { toast } from "sonner";
+import { QuartetPanel } from "@/components/quartet-panel";
 import { PageHeader } from "@/components/page-header";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -55,6 +56,8 @@ function MeshPage() {
           </p>
         </CardBody>
       </Card>
+
+      <QuartetPanel />
 
       <div className="grid gap-3 md:grid-cols-2">
         {agents.map((a) => (

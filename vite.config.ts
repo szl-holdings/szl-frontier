@@ -1,4 +1,4 @@
-import { readdirSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Plugin } from "vite";
 import { defineConfig } from "vite";
@@ -145,7 +145,25 @@ function authPopupPlugin(): Plugin {
 // `0.0.0.0:8080` is the live-preview contract — don't change host/port.
 // The dev server starts once `src/router.tsx` and `src/routes/` exist — see
 // AGENTS.md § "First scaffold".
+// Bind the server and browser bundles to the same publisher-created identity.
+// A missing file is permitted for local builds. A malformed one fails the build.
+function quartetRevision(): string | null {
+  const file = join(process.cwd(), "public", "deployment.json");
+  if (!existsSync(file)) return null;
+  const source = JSON.parse(readFileSync(file, "utf8"));
+  if (
+    source.schema !== "szl.runtime-source/v1" ||
+    source.source_repository !== "szl-holdings/szl-frontier" ||
+    source.surface !== "SZLHOLDINGS/szl-frontier" ||
+    source.authority !== "protected-github-source" ||
+    typeof source.source_revision !== "string" ||
+    !/^[0-9a-f]{40}$/.test(source.source_revision)
+  ) throw new Error("Invalid Quartet deployment source");
+  return source.source_revision;
+}
+
 export default defineConfig(({ command, isPreview }) => ({
+  define: { __QUARTET_REVISION__: JSON.stringify(quartetRevision()) },
   server: {
     host: "0.0.0.0",
     port: 8080,
