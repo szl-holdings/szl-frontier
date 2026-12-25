@@ -209,6 +209,27 @@ async function contextPage(browser, options = {}, failCorpus = false) {
     check('failure path issues no writes or external requests', !failure.writes.length && !failure.external.length && !failure.errors.length);
     await failure.context.close();
 
+    const graph = await contextPage(browser, { viewport: { width: 390, height: 844 } });
+    await graph.page.route('**/api/quartet', route => route.fulfill({
+      status: 503, contentType: 'application/json', body: '{}',
+    }), { times: 1 });
+    await graph.page.goto(origin + '/quartet/index.html');
+    const panel = graph.page.locator('#quartet');
+    const retry = panel.getByRole('button', { name: 'Retry graph' });
+    await retry.waitFor({ timeout: 15000 });
+    await retry.focus();
+    await graph.page.keyboard.press('Enter');
+    const nodes = panel.getByRole('group', { name: 'Graph nodes' }).getByRole('button');
+    await nodes.first().waitFor({ timeout: 15000 });
+    check('Quartet retry retains keyboard focus', await panel.getByRole('button', { name: 'Refresh graph' }).evaluate(el => document.activeElement === el));
+    check('Quartet preview cannot issue a receipt', (await panel.getByRole('status').innerText()).includes('No source receipt'));
+    check('Quartet shows the reviewed node set', await nodes.count() === 9);
+    await nodes.last().press('Enter');
+    check('Quartet receipt gate includes the independent witness', (await panel.locator('#quartet-detail').innerText()).includes('Witness'));
+    check('Quartet fits mobile without horizontal overflow', await panel.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+    check('Quartet retry stays read-only and same-origin', !graph.writes.length && !graph.external.length && !graph.errors.length);
+    await graph.context.close();
+
     const projection = JSON.parse(readFileSync(resolve(root, 'public/szl/PROJECTION.json'), 'utf8'));
     // A manifest supplies expected hashes, never network destinations. Requests
     // use this fixed source-owned URL list and cannot follow an external redirect.

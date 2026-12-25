@@ -34,6 +34,7 @@ import { Route as ApiHealthRouteImport } from './routes/api/health'
 import { Route as ApiKernelsRouteImport } from './routes/api/kernels'
 import { Route as ApiLeasesRouteImport } from './routes/api/leases'
 import { Route as ApiPinRouteImport } from './routes/api/pin'
+import { Route as ApiQuartetRouteImport } from './routes/api/quartet'
 import { Route as ApiReadyRouteImport } from './routes/api/ready'
 import { Route as ApiSourceRouteImport } from './routes/api/source'
 import { Route as ApiThreadAuditRouteImport } from './routes/api/thread-audit'
@@ -165,6 +166,11 @@ const ApiPinRoute = ApiPinRouteImport.update({
   path: '/api/pin',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiQuartetRoute = ApiQuartetRouteImport.update({
+  id: '/api/quartet',
+  path: '/api/quartet',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiReadyRoute = ApiReadyRouteImport.update({
   id: '/api/ready',
   path: '/api/ready',
@@ -217,6 +223,7 @@ export interface FileRoutesByFullPath {
   '/api/kernels': typeof ApiKernelsRoute
   '/api/leases': typeof ApiLeasesRoute
   '/api/pin': typeof ApiPinRoute
+  '/api/quartet': typeof ApiQuartetRoute
   '/api/ready': typeof ApiReadyRoute
   '/api/source': typeof ApiSourceRoute
   '/api/thread-audit': typeof ApiThreadAuditRoute
@@ -249,6 +256,7 @@ export interface FileRoutesByTo {
   '/api/kernels': typeof ApiKernelsRoute
   '/api/leases': typeof ApiLeasesRoute
   '/api/pin': typeof ApiPinRoute
+  '/api/quartet': typeof ApiQuartetRoute
   '/api/ready': typeof ApiReadyRoute
   '/api/source': typeof ApiSourceRoute
   '/api/thread-audit': typeof ApiThreadAuditRoute
@@ -282,6 +290,7 @@ export interface FileRoutesById {
   '/api/kernels': typeof ApiKernelsRoute
   '/api/leases': typeof ApiLeasesRoute
   '/api/pin': typeof ApiPinRoute
+  '/api/quartet': typeof ApiQuartetRoute
   '/api/ready': typeof ApiReadyRoute
   '/api/source': typeof ApiSourceRoute
   '/api/thread-audit': typeof ApiThreadAuditRoute
@@ -316,6 +325,7 @@ export interface FileRouteTypes {
     | '/api/kernels'
     | '/api/leases'
     | '/api/pin'
+    | '/api/quartet'
     | '/api/ready'
     | '/api/source'
     | '/api/thread-audit'
@@ -348,6 +358,7 @@ export interface FileRouteTypes {
     | '/api/kernels'
     | '/api/leases'
     | '/api/pin'
+    | '/api/quartet'
     | '/api/ready'
     | '/api/source'
     | '/api/thread-audit'
@@ -380,6 +391,7 @@ export interface FileRouteTypes {
     | '/api/kernels'
     | '/api/leases'
     | '/api/pin'
+    | '/api/quartet'
     | '/api/ready'
     | '/api/source'
     | '/api/thread-audit'
@@ -413,6 +425,7 @@ export interface RootRouteChildren {
   ApiKernelsRoute: typeof ApiKernelsRoute
   ApiLeasesRoute: typeof ApiLeasesRoute
   ApiPinRoute: typeof ApiPinRoute
+  ApiQuartetRoute: typeof ApiQuartetRoute
   ApiReadyRoute: typeof ApiReadyRoute
   ApiSourceRoute: typeof ApiSourceRoute
   ApiThreadAuditRoute: typeof ApiThreadAuditRoute
@@ -597,6 +610,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiPinRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/quartet': {
+      id: '/api/quartet'
+      path: '/api/quartet'
+      fullPath: '/api/quartet'
+      preLoaderRoute: typeof ApiQuartetRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/ready': {
       id: '/api/ready'
       path: '/api/ready'
@@ -661,6 +681,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiKernelsRoute: ApiKernelsRoute,
   ApiLeasesRoute: ApiLeasesRoute,
   ApiPinRoute: ApiPinRoute,
+  ApiQuartetRoute: ApiQuartetRoute,
   ApiReadyRoute: ApiReadyRoute,
   ApiSourceRoute: ApiSourceRoute,
   ApiThreadAuditRoute: ApiThreadAuditRoute,
