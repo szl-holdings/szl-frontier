@@ -8,14 +8,15 @@ GitHub revision. This module does not authenticate the issuer of those files.
 from __future__ import annotations
 
 import argparse
-from datetime import datetime
 import http.client
 import json
-from pathlib import Path
 import re
 import signal
 import time
-from typing import Any, Callable
+from collections.abc import Callable
+from datetime import datetime
+from pathlib import Path
+from typing import Any
 
 from . import quartet
 
@@ -88,8 +89,8 @@ def deployment(source: str) -> Document:
 def validate_publication(record: Document, source: str) -> str:
     """Require the existing Space publisher's verified outcome for this source."""
     oid = record.get("created_oid")
-    require(type(source) is str and SHA.fullmatch(source) is not None and
-            type(oid) is str and SHA.fullmatch(oid) is not None, "immutable revisions")
+    if type(source) is not str or type(oid) is not str or not SHA.fullmatch(source) or not SHA.fullmatch(oid):
+        raise ReadbackError("immutable revisions")
     require(record.get("schema") == "szl.hf-write-receipt/v1" and
             record.get("target") == record.get("repo_type") == "space" and
             record.get("repo_id") == SPACE and record.get("source_repository") == REPOSITORY and
@@ -110,9 +111,10 @@ def check_snapshot(observed: Document, source: str, now_ms: int) -> int:
     """Mirror the v1 client window, including its exclusive expiry boundary."""
     checked = observed.get("checkedAt")
     expires = observed.get("expiresAt")
-    require(all(type(v) is int and 0 <= v < 2**53 for v in (checked, expires, now_ms)) and
-            checked <= now_ms + SKEW_MS and expires == checked + TTL_MS and
-            now_ms < expires, "observation time")
+    if type(checked) is not int or type(expires) is not int or type(now_ms) is not int:
+        raise ReadbackError("observation time")
+    require(0 <= checked <= now_ms + SKEW_MS and 0 <= now_ms < expires < 2**53
+            and expires == checked + TTL_MS, "observation time")
     require(observed.keys() == {"schema", "graph", "receipt", "checkedAt", "expiresAt",
                                 "binding", "promotion", "productionAuthorization", "toolExecution"}
             and observed["schema"] == "szl.frontier.quartet/v1"
@@ -133,7 +135,9 @@ def check_ready(ready: Document, now_ms: int) -> int:
             and ready.get("productionBlockers") == ready.get("blockers") == ["PRODUCTION_HOLD"],
             "operator readiness")
     stamp = ready.get("checkedAt")
-    require(type(stamp) is str and re.fullmatch(
+    if type(stamp) is not str:
+        raise ReadbackError("readiness timestamp")
+    require(re.fullmatch(
         r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z", stamp) is not None, "readiness timestamp")
     checked = round(datetime.fromisoformat(stamp).timestamp() * 1000)
     require(now_ms - TTL_MS < checked <= now_ms + SKEW_MS, "readiness time")
