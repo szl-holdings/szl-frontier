@@ -15,6 +15,9 @@ RUN npm run typecheck && npm run build
 # The dependency tree was installed as root, so hand it to the runtime user.
 RUN chown -R node:node /app/node_modules
 
+# The publisher independently checks the public /deployment.json. Read the
+# same static endpoint from this container without a public proxy round trip.
+ENV SZL_FRONTIER_SOURCE_LOOPBACK=1
 ENV PORT=7860
 ENV HOST=0.0.0.0
 EXPOSE 7860

@@ -144,6 +144,32 @@ jobs:
             --target "$TARGET" \
             --receipt "$RUNNER_TEMP/hf-write-receipt/$TARGET.json"
 
+      - name: Replay the public Quartet observation against the published Git revision
+        if: matrix.target == 'space'
+        shell: bash
+        env:
+          HF_TOKEN: ""
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          base="https://szlholdings-szl-frontier.hf.space"
+          capture="$(mktemp -d "$RUNNER_TEMP/quartet.XXXXXXXX")"
+          trap 'rm -rf -- "$capture"' EXIT
+          read_json() {
+            local endpoint="$1" limit="$2" file="$3" status
+            status="$(curl --disable --silent --show-error --proto '=https' \
+              --connect-timeout 5 --max-time 15 --max-filesize "$limit" \
+              --header 'Cache-Control: no-cache' --header 'Accept: application/json' \
+              --write-out '%{http_code}' --output "$file" "$base/$endpoint")" || return 1
+            test "$status" = 200 || { echo "::error::$endpoint HTTP $status"; return 1; }
+          }
+          read_json deployment.json 16384 "$capture/deployment.json"
+          read_json api/quartet 278528 "$capture/snapshot.json"
+          "$HF_PUBLISHER_PYTHON" -I -B scripts/check_quartet_runtime.py \
+            --revision "$GITHUB_SHA" --deployment "$capture/deployment.json" \
+            --snapshot "$capture/snapshot.json" > "$capture/report.json"
+          mv "$capture/report.json" "$RUNNER_TEMP/hf-write-receipt/quartet.json"
+
       - name: Upload the write receipt
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -154,5 +180,6 @@ jobs:
           path: |
             ${{ runner.temp }}/hf-write-receipt/${{ matrix.target }}.json
             ${{ runner.temp }}/hf-write-receipt/db-preflight.json
+            ${{ runner.temp }}/hf-write-receipt/quartet.json
           if-no-files-found: warn
           retention-days: 90

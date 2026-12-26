@@ -128,10 +128,16 @@ export async function fetchDeploymentSourceRevision(
   try {
     const request = new URL(requestUrl);
     if (!/^https?:$/.test(request.protocol) || request.username || request.password) return null;
-    const target = new URL("/deployment.json", request);
+    // Only the pinned Docker runtime has this listener. Never accept a
+    // caller-selected loopback port or retry against a different source.
+    const localSpace = process.env.SZL_FRONTIER_SOURCE_LOOPBACK === "1" &&
+      request.origin === DEPLOYMENT_SOURCE_ORIGIN;
+    const target = new URL("/deployment.json", localSpace ? "http://127.0.0.1:7860" : request);
     const response = await transport(target, {
       method: "GET",
-      headers: { accept: "application/json" },
+      // Node fetch decodes compressed bodies while preserving the wire length.
+      // Request identity so the byte count can be checked without weakening it.
+      headers: { accept: "application/json", "accept-encoding": "identity" },
       cache: "no-store",
       credentials: "omit",
       redirect: "error",
