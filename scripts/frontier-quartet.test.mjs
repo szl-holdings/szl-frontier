@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { FRESH_MS, replay } from "../src/lib/frontier/quartet.ts";
-import { serveQuartet } from "../src/lib/frontier/quartet-server.ts";
+import { handleQuartetRequest, serveQuartet } from "../src/lib/frontier/quartet-server.ts";
 
 const graph = JSON.parse(readFileSync(new URL("../quartet/graph.json", import.meta.url), "utf8"));
 const head = "a".repeat(40);
@@ -99,5 +99,79 @@ test("source binding requires an immutable revision even for a matching observat
   for (const revision of ["main", "A".repeat(40), "a".repeat(39)]) {
     const receipt = { ...data.receipt, source_revision: revision };
     await assert.rejects(replay({ ...data, receipt }, revision, data.checkedAt), /Quartet drift/);
+  }
+});
+
+function assertReadOnly(response, traces) {
+  const trace = response.headers.get("x-szl-trace-id");
+  assert.match(trace, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  assert.ok(!traces.has(trace));
+  traces.add(trace);
+  assert.equal(response.headers.get("x-szl-kind"), "quartet");
+  assert.equal(response.headers.get("x-szl-promotion"), "HOLD");
+  assert.equal(response.headers.get("x-szl-production-authorization"), "false");
+  assert.equal(response.headers.get("x-szl-tool-execution"), "false");
+  assert.equal(response.headers.get("cache-control"), "no-store");
+}
+
+test("every write verb is refused before request, graph, revision or source access", async () => {
+  const traces = new Set();
+  const never = () => assert.fail("unexpected read or dispatch");
+  for (const method of ["POST", "PUT", "PATCH", "DELETE", "OPTIONS"]) {
+    const request = new Request("https://example.org/api/quartet?token=sentinel", {
+      method,
+      headers: { "x-szl-trace-id": "sentinel", "x-http-method-override": "GET" },
+      body: "sentinel",
+    });
+    const guarded = new Proxy(request, {
+      get(target, field) {
+        assert.equal(field, "method");
+        return target.method;
+      },
+    });
+    const response = await handleQuartetRequest(guarded, new Proxy({}, { ownKeys: never }), never, never);
+    assert.equal(response.status, 405);
+    assert.equal(response.headers.get("allow"), "GET, HEAD");
+    assertReadOnly(response, traces);
+    assert.equal(request.bodyUsed, false);
+    assert.doesNotMatch(JSON.stringify([...response.headers]), /sentinel/);
+    assert.deepEqual(await response.json(), {
+      error: "QUARTET_READ_ONLY", promotion: "HOLD", productionAuthorization: false, toolExecution: false,
+    });
+  }
+});
+
+test("GET and HEAD share source checks, status and policy on success, preview and failure", async () => {
+  const traces = new Set();
+  for (const [host, revision, deployed, status, reads] of [
+    ["example.org", head, head, 200, 1],
+    ["example.org", head, "b".repeat(40), 503, 1],
+    ["example.org", null, null, 503, 0],
+    ["localhost", null, null, 200, 0],
+  ]) {
+    for (const method of ["GET", "HEAD"]) {
+      let count = 0;
+      const request = new Request("https://" + host + "/api/quartet?actor=sentinel", {
+        method, headers: { "x-szl-trace-id": "sentinel" },
+      });
+      const response = await handleQuartetRequest(request, graph, () => revision, async () => {
+        count += 1;
+        return deployed;
+      });
+      assert.equal(count, reads);
+      assert.equal(response.status, status);
+      assertReadOnly(response, traces);
+      assert.doesNotMatch(JSON.stringify([...response.headers]), /sentinel/);
+      assert.equal(response.headers.get("content-type"), "application/json");
+      if (method === "HEAD") {
+        assert.equal(response.body, null);
+        assert.equal(await response.text(), "");
+      } else {
+        const body = await response.json();
+        assert.doesNotMatch(JSON.stringify(body), /sentinel/);
+        if (status === 200) await replay(body, revision, body.checkedAt);
+        else assert.equal(body.error, "QUARTET_UNAVAILABLE");
+      }
+    }
   }
 });
