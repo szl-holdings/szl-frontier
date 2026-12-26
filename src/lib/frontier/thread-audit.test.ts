@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
+import { gzipSync } from "node:zlib";
 import test from "node:test";
 import {
   deploymentSourceRequestUrl,
@@ -166,7 +167,10 @@ test("deployment revision transport is bounded and redirect-intolerant", async (
   assert.equal(calls[0].init.redirect, "error");
   assert.equal(calls[0].init.credentials, "omit");
   assert.equal(calls[0].init.cache, "no-store");
-  assert.deepEqual(calls[0].init.headers, { accept: "application/json" });
+  assert.deepEqual(calls[0].init.headers, {
+    accept: "application/json",
+    "accept-encoding": "identity",
+  });
   assert.ok(calls[0].init.signal instanceof AbortSignal);
 });
 
@@ -292,4 +296,57 @@ test("default fetch stops before a redirect destination is requested", async (co
 test("assertThreadAuditHold is the fail-closed gate", () => {
   assert.equal(typeof assertThreadAuditHold, "function");
   assert.ok(ThreadAuditError.prototype instanceof Error);
+});
+
+test("deployment source readback requests identity bytes for length parity", async (context) => {
+  const revision = "c".repeat(40);
+  const payload = Buffer.from(JSON.stringify({
+    schema: "szl.runtime-source/v1",
+    source_repository: "szl-holdings/szl-frontier",
+    source_revision: revision,
+    surface: "SZLHOLDINGS/szl-frontier",
+    authority: "protected-github-source",
+  }));
+  const server = createServer((request, response) => {
+    const compressed = request.headers["accept-encoding"] !== "identity";
+    const bytes = compressed ? gzipSync(payload) : payload;
+    response.setHeader("content-type", "application/json");
+    response.setHeader("content-length", bytes.byteLength);
+    if (compressed) response.setHeader("content-encoding", "gzip");
+    response.end(bytes);
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  context.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  const url = "http://127.0.0.1:" + address.port + "/api/source";
+  assert.equal(await fetchDeploymentSourceRevision(url), revision);
+});
+
+test("Space container reads its pinned listener and rejects source drift without fallback", async (t) => {
+  const previous = process.env.SZL_FRONTIER_SOURCE_LOOPBACK;
+  t.after(() => {
+    if (previous === undefined) delete process.env.SZL_FRONTIER_SOURCE_LOOPBACK;
+    else process.env.SZL_FRONTIER_SOURCE_LOOPBACK = previous;
+  });
+  process.env.SZL_FRONTIER_SOURCE_LOOPBACK = "1";
+  const origin = "https://szlholdings-szl-frontier.hf.space";
+  const local = "http://127.0.0.1:7860/deployment.json";
+  const calls: string[] = [];
+  const read = (request: string, responseUrl: string) =>
+    fetchDeploymentSourceRevision(request, async (url) => {
+      calls.push(url.href);
+      return deploymentResponse({ url: responseUrl });
+    });
+  const head = "d47c988647641fbdd20711aac6148a34fcb97ef8";
+  assert.equal(await read(origin, local), head);
+  assert.equal(await read(origin + "/api/source", local), head);
+  assert.equal(await read(origin, origin + "/deployment.json"), null);
+  assert.equal(await read(origin, "http://127.0.0.1:7777/deployment.json"), null);
+  const preview = "https://frontier.invalid/deployment.json";
+  assert.equal(await read(preview, preview), head);
+  assert.deepEqual(calls, [local, local, local, local, preview]);
 });
