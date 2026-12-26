@@ -67,3 +67,37 @@ test("replay denies stale, future, mismatched, privileged and partial observatio
   await assert.rejects(replay(data, head, data.checkedAt + FRESH_MS));
   await assert.rejects(replay(data, head, data.checkedAt - 5001));
 });
+
+test("replay accepts the last fresh millisecond and the exact clock skew limit", async () => {
+  const data = await (await serveQuartet(graph, head, false, matching)).json();
+  for (const now of [data.checkedAt - 5_000, data.expiresAt - 1]) {
+    assert.deepEqual(await replay(data, head, now), data);
+  }
+  for (const now of [data.checkedAt - 5_001, data.expiresAt]) {
+    await assert.rejects(replay(data, head, now), /Expired Quartet observation/);
+  }
+});
+
+test("replay rejects invalid clocks even when the observation is otherwise intact", async () => {
+  const data = await (await serveQuartet(graph, head, false, matching)).json();
+  for (const now of [NaN, undefined, String(data.checkedAt), data.checkedAt + 0.5]) {
+    await assert.rejects(replay(data, head, now), /Expired Quartet observation/);
+  }
+  const preEpoch = { ...data, checkedAt: -1, expiresAt: FRESH_MS - 1 };
+  await assert.rejects(replay(preEpoch, head, 0), /Expired Quartet observation/);
+  await assert.rejects(replay({ ...data, checkedAt: 0, expiresAt: FRESH_MS }, head, -1),
+    /Expired Quartet observation/);
+  const max = Number.MAX_SAFE_INTEGER;
+  const overflow = { ...data, checkedAt: max, expiresAt: max + FRESH_MS };
+  await assert.rejects(replay(overflow, head, max), /Expired Quartet observation/);
+  const stale = { ...data, checkedAt: 0, expiresAt: FRESH_MS };
+  await assert.rejects(replay(stale, head, NaN), /Expired Quartet observation/);
+});
+
+test("source binding requires an immutable revision even for a matching observation", async () => {
+  const data = await (await serveQuartet(graph, head, false, matching)).json();
+  for (const revision of ["main", "A".repeat(40), "a".repeat(39)]) {
+    const receipt = { ...data.receipt, source_revision: revision };
+    await assert.rejects(replay({ ...data, receipt }, revision, data.checkedAt), /Quartet drift/);
+  }
+});

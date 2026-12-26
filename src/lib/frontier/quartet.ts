@@ -65,9 +65,14 @@ export function snapshot(graph: QuartetGraph, revision: string | null, checkedAt
 export type Snapshot = ReturnType<typeof snapshot>;
 
 export async function replay(value: unknown, revision: string | null, now: number): Promise<Snapshot> {
+  if (revision !== null && (typeof revision !== "string" || !/^[0-9a-f]{40}$/.test(revision))) {
+    throw new Error("Quartet drift");
+  }
   const candidate = value as Snapshot;
   if (
-    !Number.isSafeInteger(candidate?.checkedAt) || candidate.checkedAt > now + 5_000 ||
+    !Number.isSafeInteger(now) || now < 0 ||
+    !Number.isSafeInteger(candidate?.checkedAt) || candidate.checkedAt < 0 ||
+    !Number.isSafeInteger(candidate.checkedAt + FRESH_MS) || candidate.checkedAt > now + 5_000 ||
     candidate.checkedAt + FRESH_MS <= now
   ) throw new Error("Expired Quartet observation");
   const expected = snapshot(await checkedGraph(candidate.graph), revision, candidate.checkedAt);
