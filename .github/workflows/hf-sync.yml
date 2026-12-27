@@ -79,7 +79,9 @@ jobs:
           # The lock is fetched outside the workspace (the Space upload is the
           # workspace) and accepted only if its git blob id is the pinned one.
           LOCK="$RUNNER_TEMP/hf-publisher.lock"
-          curl --fail --silent --show-error --location --max-time 60 \
+          # Retry only the pinned, read-only lock download on transient transport failures.
+          curl --disable --fail --silent --show-error --location --max-time 60 \
+            --proto '=https' --proto-redir '=https' --connect-timeout 10 --retry 3 --retry-max-time 100 \
             "https://raw.githubusercontent.com/$SHARED_PUBLISHER_REPOSITORY/$SHARED_PUBLISHER_SHA/requirements/hf-publisher.lock" \
             --output "$LOCK"
           test "$(git hash-object "$LOCK")" = "$SHARED_LOCK_BLOB"
