@@ -4,16 +4,12 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import sys
 import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
-from szl_frontier import quartet  # noqa: E402
-
-FRESH_MS = 120_000
-CLOCK_SKEW_MS = 5_000
+from szl_frontier import quartet, quartet_readback as rb  # noqa: E402
 
 
 def _record(pairs):
@@ -32,6 +28,7 @@ def _read(path, limit):
         raw = stream.read(limit + 1)
     if not raw or len(raw) > limit:
         raise ValueError("invalid response size")
+    quartet._bound_json_depth(raw)
     data = json.loads(raw.decode("utf-8"), object_pairs_hook=_record, parse_constant=_reject_constant)
     if type(data) is not dict:
         raise ValueError("expected an object")
@@ -39,48 +36,18 @@ def _read(path, limit):
 
 
 def verify(deployment_path, snapshot_path, expected_revision, *, now_ms):
-    if not re.fullmatch(r"[0-9a-f]{40}", expected_revision):
+    if not rb.SHA.fullmatch(expected_revision):
         raise ValueError("expected a pinned Git SHA")
     identity = _read(deployment_path, 16 * 1024)
-    if identity != {
-        "schema": "szl.runtime-source/v1",
-        "source_repository": "szl-holdings/szl-frontier",
-        "surface": "SZLHOLDINGS/szl-frontier",
-        "authority": "protected-github-source",
-        "source_revision": expected_revision,
-    }:
+    if identity != rb.deployment(expected_revision):
         raise ValueError("deployment identity mismatch")
 
     observed = _read(snapshot_path, quartet.MAX_GRAPH_BYTES + 16 * 1024)
-    if set(observed) != {
-        "schema", "graph", "checkedAt", "expiresAt", "binding", "receipt",
-        "productionAuthorization", "toolExecution", "promotion",
-    }:
-        raise ValueError("incomplete or extended snapshot")
-    checked, expires = observed["checkedAt"], observed["expiresAt"]
-    if not (
-        all(type(value) is int and 0 <= value <= 2**53 - 1 for value in (checked, expires, now_ms))
-        and expires == checked + FRESH_MS
-        and checked - CLOCK_SKEW_MS <= now_ms < expires
-    ):
-        raise ValueError("invalid Quartet observation window")
-    if not (
-        observed["schema"] == "szl.frontier.quartet/v1"
-        and observed["binding"] == "SOURCE_MATCH"
-        and observed["productionAuthorization"] is False
-        and observed["toolExecution"] is False
-        and observed["promotion"] == "HOLD"
-    ):
-        raise ValueError("invalid read-only disposition")
-
-    quartet.replay(
-        observed["graph"], observed["receipt"],
-        source_revision=expected_revision, actor="frontier/quartet",
-    )
+    expires = rb.check_snapshot(observed, expected_revision, now_ms)
     return {
         "source_revision": expected_revision,
         "payload_sha256": quartet.GRAPH_SHA256,
-        "checkedAt": checked,
+        "checkedAt": observed["checkedAt"],
         "expiresAt": expires,
         "observedAt": now_ms,
         "result": "SNAPSHOT_REPLAYED",
