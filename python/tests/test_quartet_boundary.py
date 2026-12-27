@@ -51,6 +51,14 @@ class QuartetBoundaryTests(unittest.TestCase):
         with self.assertRaisesRegex(quartet.QuartetGraphError, "differs from reviewed graph"):
             quartet.receipt(g, source_revision="a" * 40, actor="synthetic-review")
 
+    def test_unavailable_graph_paths(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for path in ("\x00", Path("graph\x00.json"), Path(tmp) / "missing.json"):
+                with self.subTest(path=path), self.assertRaisesRegex(
+                    quartet.QuartetGraphError, "^graph file unavailable$"
+                ):
+                    quartet.load_graph(path)
+
     def test_invalid_utf8_and_truncation(self):
         self.reject_file(b"\xff", "malformed")
         self.reject_file(b'{"schema_version":', "malformed")

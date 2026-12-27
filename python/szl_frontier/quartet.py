@@ -106,7 +106,7 @@ def load_graph(path: str | Path) -> dict[str, Any]:
     try:
         with Path(path).open("rb") as stream:
             raw = stream.read(MAX_GRAPH_BYTES + 1)
-    except OSError:
+    except (OSError, ValueError):
         raise QuartetGraphError("graph file unavailable") from None
     if not raw or len(raw) > MAX_GRAPH_BYTES:
         raise QuartetGraphError("graph file size exceeded")
