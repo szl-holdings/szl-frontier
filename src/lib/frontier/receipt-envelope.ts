@@ -11,7 +11,11 @@ export type ReceiptKind =
   | "cycle"
   | "codex"
   | "pin"
-  | "completion";
+  | "completion"
+  | "orchestrator-plan"
+  | "orchestrator-analysis"
+  | "orchestrator-review"
+  | "orchestrator-close";
 
 export interface ReceiptEnvelope<T = unknown> {
   schema: typeof RECEIPT_ENVELOPE_SCHEMA;
