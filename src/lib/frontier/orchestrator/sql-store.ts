@@ -11,6 +11,7 @@ import type { ChainLink } from "./receipt-chain.ts";
 import type { Verdict } from "./parse.ts";
 import {
   TERMINAL_STATES,
+  type RunPatch,
   type RunRecord,
   type RunState,
   type RunStore,
@@ -85,6 +86,7 @@ export const ORCHESTRATOR_SCHEMA: readonly string[] = [
      task text not null,
      target text not null,
      state text not null,
+     slot integer not null default 0,
      failure_code text,
      verdict text,
      review_reasons jsonb not null default '[]'::jsonb,
@@ -95,6 +97,11 @@ export const ORCHESTRATOR_SCHEMA: readonly string[] = [
    )`,
   `create index if not exists orchestrator_runs_operator_created_idx
      on orchestrator_runs (operator_id, created_at desc)`,
+  // An operator's active runs each hold a distinct slot. The database enforces
+  // the active-run limit: a finished run leaves the index and frees its slot.
+  `create unique index if not exists orchestrator_runs_active_slot_idx
+     on orchestrator_runs (operator_id, slot)
+     where state in ('QUEUED', 'PLANNING', 'WORKING', 'REVIEWING')`,
   `create table if not exists orchestrator_steps (
      run_id text not null references orchestrator_runs (id) on delete cascade,
      idx integer not null,
@@ -119,30 +126,76 @@ export function createSqlStore(rawSql: () => Promise<SqlLike>): RunStore {
     });
     return ready;
   };
+  /** Insert into one slot. False when another active run of this operator holds it. */
+  const insert = async (run: RunRecord, slot: number): Promise<boolean> => {
+    const sql = await getSql();
+    const rows = await sql.query(
+      `insert into orchestrator_runs
+         (id, operator_id, operator_email, task, target, state, failure_code, verdict,
+          review_reasons, lease, receipts, created_at, updated_at, slot)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10::jsonb,$11::jsonb,$12,$13,$14)
+       on conflict (operator_id, slot)
+         where state in ('QUEUED', 'PLANNING', 'WORKING', 'REVIEWING')
+         do nothing
+       returning id`,
+      [
+        run.id,
+        run.operatorId,
+        run.operatorEmail,
+        run.task,
+        run.target,
+        run.state,
+        run.failureCode,
+        run.verdict,
+        JSON.stringify(run.reviewReasons),
+        JSON.stringify(run.lease),
+        JSON.stringify(run.receipts),
+        run.createdAt,
+        run.updatedAt,
+        slot,
+      ],
+    );
+    return rows.length > 0;
+  };
+  /** Shared by updateRun and updateRunIfActive. Returns whether a row was written. */
+  const patchRun = async (id: string, patch: RunPatch, activeOnly: boolean): Promise<boolean> => {
+    const sets: string[] = [];
+    const params: unknown[] = [id];
+    for (const key of Object.keys(PATCH_COLUMNS) as (keyof typeof PATCH_COLUMNS)[]) {
+      if (!(key in patch)) continue;
+      const [column, encode] = PATCH_COLUMNS[key];
+      params.push(encode(patch[key]));
+      const cast =
+        column === "review_reasons" || column === "lease" || column === "receipts" ? "::jsonb" : "";
+      sets.push(`${column} = $${params.length}${cast}`);
+    }
+    let guard = "";
+    if (activeOnly) {
+      params.push([...TERMINAL_STATES]);
+      guard = ` and not (state = any($${params.length}::text[]))`;
+    }
+    const sql = await getSql();
+    const rows = sets.length
+      ? await sql.query(
+          `update orchestrator_runs set ${sets.join(", ")} where id = $1${guard} returning id`,
+          params,
+        )
+      : await sql.query(`select id from orchestrator_runs where id = $1${guard}`, params);
+    return rows.length > 0;
+  };
   return {
     async createRun(run) {
-      const sql = await getSql();
-      await sql.query(
-        `insert into orchestrator_runs
-           (id, operator_id, operator_email, task, target, state, failure_code, verdict,
-            review_reasons, lease, receipts, created_at, updated_at)
-         values ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10::jsonb,$11::jsonb,$12,$13)`,
-        [
-          run.id,
-          run.operatorId,
-          run.operatorEmail,
-          run.task,
-          run.target,
-          run.state,
-          run.failureCode,
-          run.verdict,
-          JSON.stringify(run.reviewReasons),
-          JSON.stringify(run.lease),
-          JSON.stringify(run.receipts),
-          run.createdAt,
-          run.updatedAt,
-        ],
-      );
+      // Storage-level create with no limit: take the first free slot.
+      for (let slot = 0; slot < 10_000; slot++) {
+        if (await insert(run, slot)) return;
+      }
+      throw new Error("RUN_SLOTS_EXHAUSTED");
+    },
+    async createRunWithinLimit(run, limit) {
+      for (let slot = 0; slot < limit; slot++) {
+        if (await insert(run, slot)) return true;
+      }
+      return false;
     },
     async getRun(id) {
       const sql = await getSql();
@@ -166,20 +219,10 @@ export function createSqlStore(rawSql: () => Promise<SqlLike>): RunStore {
       return Number(rows[0]?.n ?? 0);
     },
     async updateRun(id, patch) {
-      const sets: string[] = [];
-      const params: unknown[] = [id];
-      for (const key of Object.keys(PATCH_COLUMNS) as (keyof typeof PATCH_COLUMNS)[]) {
-        if (!(key in patch)) continue;
-        const [column, encode] = PATCH_COLUMNS[key];
-        params.push(encode(patch[key]));
-        const cast = column === "review_reasons" || column === "lease" || column === "receipts" ? "::jsonb" : "";
-        sets.push(`${column} = $${params.length}${cast}`);
-      }
-      const sql = await getSql();
-      const rows = sets.length
-        ? await sql.query(`update orchestrator_runs set ${sets.join(", ")} where id = $1 returning id`, params)
-        : await sql.query("select id from orchestrator_runs where id = $1", params);
-      if (rows.length === 0) throw new Error("RUN_NOT_FOUND");
+      if (!(await patchRun(id, patch, false))) throw new Error("RUN_NOT_FOUND");
+    },
+    async updateRunIfActive(id, patch) {
+      return patchRun(id, patch, true);
     },
     async putSteps(runId, steps) {
       const sql = await getSql();

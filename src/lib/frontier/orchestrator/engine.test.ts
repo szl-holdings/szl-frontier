@@ -277,3 +277,65 @@ test("withStaleCheck reads an old non-terminal run as interrupted", async () => 
   const done = { ...run, state: "COMPLETE" as const };
   assert.equal(withStaleCheck(done, t0 + 10 * STALE_AFTER_MS).state, "COMPLETE");
 });
+
+test("a cancel that lands just before the final write is not overwritten to COMPLETE", async () => {
+  const h = harness([PLAN, ANSWER, AGREE]);
+  const inner = h.deps.store;
+  let fired = false;
+  const cancelFirst = async (id: string, patch: { state?: string }) => {
+    if (patch.state === "COMPLETE" && !fired) {
+      fired = true;
+      await inner.updateRun(id, { state: "CANCELLED" });
+    }
+  };
+  h.deps.store = {
+    ...inner,
+    updateRun: async (id, patch) => { await cancelFirst(id, patch); return inner.updateRun(id, patch); },
+    updateRunIfActive: async (id, patch) => { await cancelFirst(id, patch); return inner.updateRunIfActive(id, patch); },
+  };
+  const id = await started(h);
+  await executeRun(h.deps, id);
+  assert.equal(fired, true);
+  const run = await inner.getRun(id);
+  assert.equal(run?.state, "CANCELLED");
+  assert.equal(run?.verdict, null);
+});
+
+test("nothing is written to a run after it is cancelled mid-call", async () => {
+  let id = "";
+  const h = harness([PLAN, async () => { await cancelRun(h.deps, id, "op1"); return ANSWER; }]);
+  id = await started(h);
+  await executeRun(h.deps, id);
+  const run = await h.store.getRun(id);
+  assert.equal(run?.state, "CANCELLED");
+  assert.deepEqual(run?.receipts.map((r) => r.kind), ["orchestrator-plan"]);
+  const step = (await h.store.getSteps(id))[0];
+  assert.deepEqual([step.state, step.output], ["PENDING", null]);
+});
+
+test("cancelling during the plan call records no plan", async () => {
+  let id = "";
+  const h = harness([async () => { await cancelRun(h.deps, id, "op1"); return PLAN; }]);
+  id = await started(h);
+  await executeRun(h.deps, id);
+  const run = await h.store.getRun(id);
+  assert.equal(run?.state, "CANCELLED");
+  assert.deepEqual(run?.receipts, []);
+  assert.deepEqual(await h.store.getSteps(id), []);
+});
+
+test("concurrent starts cannot exceed the active run limit", async () => {
+  const h = harness([]);
+  const results = await Promise.all([1, 2, 3, 4].map(() => startRun(h.deps, input())));
+  assert.equal(results.filter((r) => r.ok).length, MAX_ACTIVE_RUNS);
+  assert.ok(results.filter((r) => !r.ok).every((r) => !r.ok && r.code === "RUN_LIMIT"));
+  assert.equal((await h.store.listRuns("op1", 10)).length, MAX_ACTIVE_RUNS);
+});
+
+test("a finished run has exactly one close receipt", async () => {
+  const h = harness([PLAN, ANSWER, AGREE]);
+  const id = await started(h);
+  await executeRun(h.deps, id);
+  const run = await h.store.getRun(id);
+  assert.equal(run?.receipts.filter((r) => r.kind === "orchestrator-close").length, 1);
+});

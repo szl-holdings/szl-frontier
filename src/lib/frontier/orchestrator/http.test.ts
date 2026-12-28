@@ -178,3 +178,14 @@ test("guarded passes results through and hides unexpected errors", async () => {
   assert.deepEqual([crash.status, body(crash).error], [503, "SERVER_UNAVAILABLE"]);
   assert.ok(!JSON.stringify(crash.body).includes("secret"));
 });
+
+test("list and get report how many code steps were not executed", async () => {
+  const h = harness();
+  const id = (body(await handleCreate(h.deps, { task: "a" })).run as Body).id as string;
+  await h.store.putSteps(id, [
+    { runId: id, index: 0, kind: "analysis", instruction: "a", state: "DONE", output: "x" },
+    { runId: id, index: 1, kind: "code", instruction: "b", state: "DEFERRED_NO_WORKER", output: null },
+  ]);
+  assert.equal((body(await handleList(h.deps)).runs as Body[])[0].deferredSteps, 1);
+  assert.equal((body(await handleGet(h.deps, id)).run as Body).deferredSteps, 1);
+});

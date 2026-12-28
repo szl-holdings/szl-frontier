@@ -103,6 +103,39 @@ for (const [name, make] of backends) {
     assert.equal(again?.state, "QUEUED");
   });
 
+  test(`${name}: updateRunIfActive writes an active run and refuses a finished or missing one`, async () => {
+    const store = await make();
+    await store.createRun(run("a", "op1", "2026-12-28T10:00:00.000Z", "WORKING"));
+    assert.equal(await store.updateRunIfActive("a", { state: "CANCELLED" }), true);
+    assert.equal(await store.updateRunIfActive("a", { state: "COMPLETE", verdict: "AGREE" }), false);
+    const got = await store.getRun("a");
+    assert.deepEqual([got?.state, got?.verdict], ["CANCELLED", null]);
+    assert.equal(await store.updateRunIfActive("nope", { state: "FAILED" }), false);
+  });
+
+  test(`${name}: createRunWithinLimit admits up to the limit, even when raced`, async () => {
+    const store = await make();
+    const made = await Promise.all(
+      ["a", "b", "c", "d"].map((id, i) => store.createRunWithinLimit(run(id, "op1", `2026-12-28T10:0${i}:00.000Z`), 2)),
+    );
+    assert.equal(made.filter(Boolean).length, 2);
+    assert.equal(await store.countActive("op1"), 2);
+    assert.equal(await store.createRunWithinLimit(run("z", "op2", "2026-12-28T11:00:00.000Z"), 2), true);
+  });
+
+  test(`${name}: a finished run frees its slot`, async () => {
+    const store = await make();
+    assert.equal(await store.createRunWithinLimit(run("a", "op1", "2026-12-28T10:00:00.000Z"), 2), true);
+    assert.equal(await store.createRunWithinLimit(run("b", "op1", "2026-12-28T10:01:00.000Z"), 2), true);
+    assert.equal(await store.createRunWithinLimit(run("c", "op1", "2026-12-28T10:02:00.000Z"), 2), false);
+    assert.equal(await store.getRun("c"), null);
+    await store.updateRunIfActive("a", { state: "COMPLETE" });
+    assert.equal(await store.createRunWithinLimit(run("c", "op1", "2026-12-28T10:02:00.000Z"), 2), true);
+    await store.updateRunIfActive("b", { state: "FAILED" });
+    assert.equal(await store.createRunWithinLimit(run("d", "op1", "2026-12-28T10:03:00.000Z"), 2), true);
+    assert.equal(await store.countActive("op1"), 2);
+  });
+
   test(`${name}: steps are stored in order and patched by index`, async () => {
     const store = await make();
     await store.createRun(run("a", "op1", "2026-12-28T10:00:00.000Z"));

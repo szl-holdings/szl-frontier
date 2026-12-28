@@ -44,3 +44,9 @@ test("a deferred code step says it was not executed", () => {
   assert.equal(stepNote("FAILED"), "Failed");
   assert.equal(stepNote("DONE"), null);
 });
+
+test("a completed run with unexecuted code steps is not shown as plainly complete", () => {
+  assert.deepEqual(stateBadge("COMPLETE", null, 2), { label: "Reviewed: code steps not executed", tone: "pending" });
+  assert.deepEqual(stateBadge("COMPLETE", null, 0), { label: "Complete", tone: "allow" });
+  assert.deepEqual(stateBadge("DISPUTED", null, 2), { label: "Disputed by reviewer", tone: "deny" });
+});

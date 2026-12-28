@@ -20,7 +20,14 @@ import {
   parseVerdict,
   type Verdict,
 } from "./parse.ts";
-import { isTerminal, type RunRecord, type RunState, type RunStore, type StepRecord } from "./store.ts";
+import {
+  isTerminal,
+  type RunPatch,
+  type RunRecord,
+  type RunState,
+  type RunStore,
+  type StepRecord,
+} from "./store.ts";
 
 export const DEFAULT_PLANNER_MODEL = "kimi-k3.1-pro";
 export const DEFAULT_REVIEWER_MODEL = "nemotron-3.5-super";
@@ -69,15 +76,12 @@ export async function startRun(deps: EngineDeps, input: StartInput): Promise<Sta
   const nowMs = deps.now();
   for (const run of await deps.store.listRuns(input.operatorId, 50)) {
     if (!isTerminal(run.state) && withStaleCheck(run, nowMs).state === "FAILED") {
-      await deps.store.updateRun(run.id, {
+      await deps.store.updateRunIfActive(run.id, {
         state: "FAILED",
         failureCode: "INTERRUPTED",
         updatedAt: isoNow(deps),
       });
     }
-  }
-  if ((await deps.store.countActive(input.operatorId)) >= MAX_ACTIVE_RUNS) {
-    return { ok: false, code: "RUN_LIMIT" };
   }
 
   const nowIso = isoNow(deps);
@@ -104,7 +108,10 @@ export async function startRun(deps: EngineDeps, input: StartInput): Promise<Sta
     }),
     receipts: [],
   };
-  await deps.store.createRun(run);
+  // The store admits the run only while the operator is under the limit, atomically.
+  if (!(await deps.store.createRunWithinLimit(run, MAX_ACTIVE_RUNS))) {
+    return { ok: false, code: "RUN_LIMIT" };
+  }
   return { ok: true, run };
 }
 
@@ -113,9 +120,12 @@ export type CancelResult = { ok: true } | { ok: false; code: "NOT_FOUND" | "ALRE
 export async function cancelRun(deps: EngineDeps, runId: string, operatorId: string): Promise<CancelResult> {
   const run = await deps.store.getRun(runId);
   if (!run || run.operatorId !== operatorId) return { ok: false, code: "NOT_FOUND" };
-  if (isTerminal(run.state)) return { ok: false, code: "ALREADY_TERMINAL" };
-  await deps.store.updateRun(runId, { state: "CANCELLED", updatedAt: isoNow(deps) });
-  return { ok: true };
+  // Conditional write: a run that finished in the meantime is never overwritten.
+  const cancelled = await deps.store.updateRunIfActive(runId, {
+    state: "CANCELLED",
+    updatedAt: isoNow(deps),
+  });
+  return cancelled ? { ok: true } : { ok: false, code: "ALREADY_TERMINAL" };
 }
 
 /** Thrown inside executeRun to end the run with a failure code. */
@@ -137,33 +147,56 @@ export async function executeRun(deps: EngineDeps, runId: string): Promise<void>
   let lease = first.lease;
   let receipts: ChainLink[] = first.receipts;
 
-  /** Move to a new state unless the run ended underneath us (cancelled, or reaped as stale). */
-  const advance = async (state: RunState, extra: Partial<RunRecord> = {}): Promise<void> => {
-    const current = await store.getRun(runId);
-    if (!current || isTerminal(current.state)) throw new RunStopped();
-    await store.updateRun(runId, { ...extra, state, updatedAt: isoNow(deps) });
+  /**
+   * Every write to the run goes through here: it lands only while the run is
+   * still active. Once the run is cancelled or reaped, the executor stops and
+   * nothing more is recorded.
+   */
+  const write = async (patch: RunPatch): Promise<void> => {
+    const written = await store.updateRunIfActive(runId, { ...patch, updatedAt: isoNow(deps) });
+    if (!written) throw new RunStopped();
   };
-  const receipt = async (kind: ReceiptKind, body: Record<string, unknown>): Promise<void> => {
-    const link = await chainReceipt({
+  const advance = (state: RunState): Promise<void> => write({ state });
+  const link = (kind: ReceiptKind, body: Record<string, unknown>): Promise<ChainLink> =>
+    chainReceipt({
       kind,
       body: { runId, ...body },
       prev: receipts.at(-1) ?? null,
       producedAt: isoNow(deps),
     });
-    receipts = [...receipts, link];
-    await store.updateRun(runId, { receipts, updatedAt: isoNow(deps) });
+  const receipt = async (kind: ReceiptKind, body: Record<string, unknown>): Promise<void> => {
+    const next = [...receipts, await link(kind, body)];
+    await write({ receipts: next });
+    receipts = next;
   };
   /** One counted model call. The lease is charged before the call is made. */
   const call = async (req: OllamaRequest) => {
+    let charged;
     try {
-      lease = consumeCall(lease, first.target, isoNow(deps));
+      charged = consumeCall(lease, first.target, isoNow(deps));
     } catch (err) {
       throw new RunFailure(err instanceof LeaseError ? err.code : "LEASE_ERROR");
     }
-    await store.updateRun(runId, { lease, updatedAt: isoNow(deps) });
+    await write({ lease: charged });
+    lease = charged;
     const result = await deps.complete(req);
+    await write({}); // the run may have been cancelled while the model was answering
     if (!result.ok) throw new RunFailure(`MODEL_${result.code}`);
     return result;
+  };
+  /** The close receipt and the final state are one write, so they cannot disagree. */
+  const close = async (
+    state: RunState,
+    failureCode: string | null,
+    verdict: Verdict | null,
+    reasons: string[],
+  ): Promise<void> => {
+    const next = [
+      ...receipts,
+      await link("orchestrator-close", { state, failureCode, verdict, callsUsed: lease.callsUsed }),
+    ];
+    await write({ receipts: next, state, failureCode, verdict, reviewReasons: reasons });
+    receipts = next;
   };
 
   try {
@@ -215,7 +248,10 @@ export async function executeRun(deps: EngineDeps, runId: string): Promise<void>
           ],
         });
       } catch (err) {
-        await store.updateStep(runId, step.index, { state: "FAILED" });
+        // Only a real failure marks the step; a cancelled run is left as it was.
+        if (err instanceof RunFailure) {
+          await store.updateStep(runId, step.index, { state: "FAILED" }).catch(() => undefined);
+        }
         throw err;
       }
       step.state = "DONE";
@@ -227,7 +263,6 @@ export async function executeRun(deps: EngineDeps, runId: string): Promise<void>
         outputSha256: await sha256Hex(answered.text),
         completionDigestSha256: answered.receipt.digestSha256,
       });
-      await advance("WORKING"); // also the cancellation check between steps
     }
 
     await advance("REVIEWING");
@@ -270,17 +305,5 @@ export async function executeRun(deps: EngineDeps, runId: string): Promise<void>
     } catch {
       // The run ended underneath us or storage is down; the stale check covers it.
     }
-  }
-
-  async function close(
-    state: RunState,
-    failureCode: string | null,
-    verdict: Verdict | null,
-    reasons: string[],
-  ): Promise<void> {
-    const current = await store.getRun(runId);
-    if (!current || isTerminal(current.state)) throw new RunStopped();
-    await receipt("orchestrator-close", { state, failureCode, verdict, callsUsed: lease.callsUsed });
-    await advance(state, { failureCode, verdict, reviewReasons: reasons });
   }
 }

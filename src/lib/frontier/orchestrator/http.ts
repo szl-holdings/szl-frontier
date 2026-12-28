@@ -12,7 +12,7 @@ import {
   withStaleCheck,
   type EngineDeps,
 } from "./engine.ts";
-import type { RunRecord } from "./store.ts";
+import type { RunRecord, StepRecord } from "./store.ts";
 
 export const RUN_SCHEMA = "szl.frontier.orchestrator-run/v1";
 export const LIST_LIMIT = 20;
@@ -42,7 +42,7 @@ function gate(deps: HttpDeps): { user: HttpUser } | HttpResult {
   return { user: deps.user };
 }
 
-function summary(run: RunRecord, nowMs: number): Record<string, unknown> {
+function summary(run: RunRecord, nowMs: number, steps: StepRecord[]): Record<string, unknown> {
   const view = withStaleCheck(run, nowMs);
   return {
     id: view.id,
@@ -56,13 +56,16 @@ function summary(run: RunRecord, nowMs: number): Record<string, unknown> {
     updatedAt: view.updatedAt,
     callsUsed: view.lease.callsUsed,
     maxCalls: view.lease.maxCalls,
+    // Code steps are planned but not executed in this phase; the UI must say so.
+    deferredSteps: steps.filter((step) => step.state === "DEFERRED_NO_WORKER").length,
   };
 }
 
 async function detail(deps: HttpDeps, run: RunRecord): Promise<Record<string, unknown>> {
+  const steps = await deps.engine.store.getSteps(run.id);
   return {
-    ...summary(run, deps.engine.now()),
-    steps: (await deps.engine.store.getSteps(run.id)).map((step) => ({
+    ...summary(run, deps.engine.now(), steps),
+    steps: steps.map((step) => ({
       index: step.index,
       kind: step.kind,
       instruction: step.instruction,
@@ -90,7 +93,7 @@ export async function handleCreate(deps: HttpDeps, body: unknown): Promise<HttpR
   });
   if (!started.ok) return refuse(started.code === "RUN_LIMIT" ? 429 : 400, started.code);
   deps.schedule(started.run.id);
-  return { status: 202, body: envelope({ run: summary(started.run, deps.engine.now()) }) };
+  return { status: 202, body: envelope({ run: summary(started.run, deps.engine.now(), []) }) };
 }
 
 export async function handleList(deps: HttpDeps): Promise<HttpResult> {
@@ -98,7 +101,11 @@ export async function handleList(deps: HttpDeps): Promise<HttpResult> {
   if ("status" in who) return who;
   const runs = await deps.engine.store.listRuns(who.user.id, LIST_LIMIT);
   const nowMs = deps.engine.now();
-  return { status: 200, body: envelope({ runs: runs.map((run) => summary(run, nowMs)) }) };
+  const steps = await Promise.all(runs.map((run) => deps.engine.store.getSteps(run.id)));
+  return {
+    status: 200,
+    body: envelope({ runs: runs.map((run, i) => summary(run, nowMs, steps[i])) }),
+  };
 }
 
 export async function handleGet(deps: HttpDeps, runId: string): Promise<HttpResult> {

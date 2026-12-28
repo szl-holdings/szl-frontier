@@ -167,7 +167,7 @@ export function OrchestratorRunsPanel() {
             ) : (
               <ul className="space-y-2">
                 {runs.map((run) => {
-                  const badge = stateBadge(run.state, run.failureCode);
+                  const badge = stateBadge(run.state, run.failureCode, run.deferredSteps ?? 0);
                   const open = openId === run.id;
                   return (
                     <li

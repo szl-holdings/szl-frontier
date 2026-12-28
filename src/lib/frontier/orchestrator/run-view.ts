@@ -14,6 +14,7 @@ export type RunSummary = {
   updatedAt: string;
   callsUsed: number;
   maxCalls: number;
+  deferredSteps?: number;
 };
 export type RunStep = {
   index: number;
@@ -78,10 +79,17 @@ const FAILURES: Record<string, string> = {
 
 export type BadgeTone = "default" | "allow" | "deny" | "pending";
 
-export function stateBadge(state: string, failureCode: string | null): { label: string; tone: BadgeTone } {
+export function stateBadge(
+  state: string,
+  failureCode: string | null,
+  deferredSteps = 0,
+): { label: string; tone: BadgeTone } {
   switch (state) {
     case "COMPLETE":
-      return { label: "Complete", tone: "allow" };
+      // The reviewer agreed, but code steps were only planned: never show that as done.
+      return deferredSteps > 0
+        ? { label: "Reviewed: code steps not executed", tone: "pending" }
+        : { label: "Complete", tone: "allow" };
     case "DISPUTED":
       return { label: "Disputed by reviewer", tone: "deny" };
     case "CANCELLED":
