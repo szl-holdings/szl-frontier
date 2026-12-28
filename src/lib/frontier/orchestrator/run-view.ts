@@ -1,0 +1,108 @@
+/** Display rules for the orchestrator Runs panel. Pure, so they are tested without a browser. */
+
+export const RUN_SCHEMA = "szl.frontier.orchestrator-run/v1";
+
+export type RunSummary = {
+  id: string;
+  task: string;
+  target: string;
+  state: string;
+  failureCode: string | null;
+  verdict: string | null;
+  reviewReasons: string[];
+  createdAt: string;
+  updatedAt: string;
+  callsUsed: number;
+  maxCalls: number;
+};
+export type RunStep = {
+  index: number;
+  kind: "analysis" | "code";
+  instruction: string;
+  state: string;
+  output: string | null;
+};
+export type RunDetail = RunSummary & {
+  steps: RunStep[];
+  receipts: { kind: string; digestSha256: string }[];
+  chain: { ok: boolean };
+};
+export type RunEnvelope = { error?: string; run?: RunDetail; runs?: RunSummary[] };
+
+/** Accept a server reply only when it carries the non-authorizing envelope. */
+export function readRunEnvelope(input: unknown): RunEnvelope | null {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return null;
+  const data = input as Record<string, unknown>;
+  if (data.schema !== RUN_SCHEMA) return null;
+  if (data.productionAuthorization !== false || data.authority !== "NONE") return null;
+  return data as RunEnvelope;
+}
+
+const REFUSALS: Record<string, string> = {
+  UNAUTHENTICATED: "Sign in to start or view runs.",
+  NOT_OPERATOR: "Your account is not on the operator list for the orchestrator.",
+  CROSS_SITE_BLOCKED: "This request came from another site and was blocked.",
+  RUN_LIMIT: "You already have two runs in progress. Wait for one to finish or cancel it.",
+  TASK_EMPTY: "Enter a task first.",
+  TASK_TOO_LONG: "The task is too long. Keep it under 4,000 characters.",
+  TARGET_DENIED: "That repository is not on the orchestrator allow-list.",
+  INVALID_BODY: "The request was not understood.",
+  NOT_FOUND: "That run was not found.",
+  ALREADY_TERMINAL: "That run has already finished.",
+  SERVER_UNAVAILABLE: "The orchestrator is unavailable right now. Try again shortly.",
+};
+
+export function refusalMessage(status: number, code: string | null | undefined): string {
+  return (code && REFUSALS[code]) || `The server refused the request (HTTP ${status}).`;
+}
+
+const FAILURES: Record<string, string> = {
+  INTERRUPTED: "interrupted, the run stopped responding",
+  MODEL_NO_API_KEY: "the model key is not configured",
+  MODEL_HTTP_STATUS: "the model provider refused the request",
+  MODEL_TIMEOUT: "the model provider timed out",
+  MODEL_DEADLINE: "the model provider took too long",
+  MODEL_RETRIES_EXHAUSTED: "the model provider was unavailable",
+  MODEL_INCOMPLETE: "the model answer was cut off",
+  MODEL_EMPTY: "the model returned nothing",
+  MODEL_BAD_RESPONSE: "the model provider sent an unreadable answer",
+  PLAN_UNPARSEABLE: "the planner did not return a valid plan",
+  PLAN_EMPTY: "the planner returned an empty plan",
+  PLAN_TOO_LONG: "the plan had more than eight steps",
+  PLAN_BAD_STEP: "the plan had an invalid step",
+  REVIEW_UNPARSEABLE: "the reviewer did not return a valid verdict",
+  LEASE_EXHAUSTED: "the run reached its model call limit",
+  LEASE_EXPIRED: "the run ran out of time",
+  INTERNAL_ERROR: "an internal error stopped the run",
+};
+
+export type BadgeTone = "default" | "allow" | "deny" | "pending";
+
+export function stateBadge(state: string, failureCode: string | null): { label: string; tone: BadgeTone } {
+  switch (state) {
+    case "COMPLETE":
+      return { label: "Complete", tone: "allow" };
+    case "DISPUTED":
+      return { label: "Disputed by reviewer", tone: "deny" };
+    case "CANCELLED":
+      return { label: "Cancelled", tone: "default" };
+    case "FAILED":
+      return {
+        label: `Failed: ${(failureCode && FAILURES[failureCode]) || failureCode || "unknown reason"}`,
+        tone: "deny",
+      };
+    default:
+      return { label: state.charAt(0) + state.slice(1).toLowerCase(), tone: "pending" };
+  }
+}
+
+export function isActiveState(state: string): boolean {
+  return ["QUEUED", "PLANNING", "WORKING", "REVIEWING"].includes(state);
+}
+
+export function stepNote(state: string): string | null {
+  if (state === "DEFERRED_NO_WORKER") return "Not executed: code worker not yet available";
+  if (state === "PENDING") return "Waiting";
+  if (state === "FAILED") return "Failed";
+  return null;
+}

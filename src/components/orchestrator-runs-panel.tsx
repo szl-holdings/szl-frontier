@@ -1,0 +1,264 @@
+import { useEffect, useState } from "react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardBody, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Textarea } from "@/components/ui/input";
+import { formatAgo } from "@/lib/utils";
+import {
+  isActiveState,
+  readRunEnvelope,
+  refusalMessage,
+  stateBadge,
+  stepNote,
+  type RunDetail,
+  type RunEnvelope,
+  type RunSummary,
+} from "@/lib/frontier/orchestrator/run-view";
+
+const RUNS_URL = "/api/orchestrator/runs";
+const POLL_MS = 3_000;
+const MAX_TASK_CHARS = 4_000;
+
+type Reply = { ok: true; data: RunEnvelope } | { ok: false; message: string; status: number };
+
+async function call(url: string, init: RequestInit = {}): Promise<Reply> {
+  try {
+    const response = await fetch(url, {
+      ...init,
+      headers: { accept: "application/json", ...init.headers },
+      credentials: "same-origin",
+      redirect: "error",
+      signal: AbortSignal.timeout(15_000),
+    });
+    const data = readRunEnvelope(await response.json().catch(() => null));
+    if (!response.ok || !data) {
+      return {
+        ok: false,
+        status: response.status,
+        message: data
+          ? refusalMessage(response.status, data.error)
+          : "The server reply was not recognised, so it was not shown.",
+      };
+    }
+    return { ok: true, data };
+  } catch {
+    return { ok: false, status: 0, message: "The orchestrator could not be reached." };
+  }
+}
+
+export function OrchestratorRunsPanel() {
+  const [task, setTask] = useState("");
+  const [runs, setRuns] = useState<RunSummary[]>([]);
+  const [openId, setOpenId] = useState<string | null>(null);
+  const [detail, setDetail] = useState<RunDetail | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [blocked, setBlocked] = useState<string | null>(null);
+  const [pending, setPending] = useState(false);
+  // Bumping `tick` asks for a fresh read; the effect below is the only reader.
+  const [tick, setTick] = useState(0);
+  const reload = () => setTick((n) => n + 1);
+
+  useEffect(() => {
+    let active = true;
+    async function load() {
+      const list = await call(RUNS_URL);
+      if (!active) return;
+      if (!list.ok) {
+        // Signed out or not an operator: say so once and stop asking.
+        if (list.status === 401 || list.status === 403) setBlocked(list.message);
+        else setNotice(list.message);
+        return;
+      }
+      setBlocked(null);
+      setRuns(list.data.runs ?? []);
+      if (!openId) return;
+      const one = await call(`${RUNS_URL}/${encodeURIComponent(openId)}`);
+      if (active && one.ok && one.data.run) setDetail(one.data.run);
+    }
+    void load();
+    return () => {
+      active = false;
+    };
+  }, [openId, tick]);
+
+  const anyActive = runs.some((run) => isActiveState(run.state));
+  useEffect(() => {
+    if (!anyActive || blocked) return;
+    const timer = setInterval(() => setTick((n) => n + 1), POLL_MS);
+    return () => clearInterval(timer);
+  }, [anyActive, blocked]);
+
+  async function submit() {
+    setPending(true);
+    setNotice(null);
+    const created = await call(RUNS_URL, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ task }),
+    });
+    setPending(false);
+    if (!created.ok) {
+      setNotice(created.message);
+      return;
+    }
+    setTask("");
+    reload();
+  }
+
+  async function cancel(id: string) {
+    const cancelled = await call(`${RUNS_URL}/${encodeURIComponent(id)}`, { method: "DELETE" });
+    if (!cancelled.ok) setNotice(cancelled.message);
+    reload();
+  }
+
+  function toggle(id: string) {
+    setDetail(null);
+    setOpenId((current) => (current === id ? null : id));
+  }
+
+  const tooLong = task.length > MAX_TASK_CHARS;
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Orchestrator runs</CardTitle>
+        <CardDescription>
+          Kimi plans and answers; Nemotron reviews independently. The verdict is advisory and nothing
+          here authorizes production. Code steps are listed but not executed yet.
+        </CardDescription>
+      </CardHeader>
+      <CardBody className="space-y-4">
+        {blocked ? (
+          <p role="status" className="text-sm text-muted">
+            {blocked}
+          </p>
+        ) : (
+          <>
+            <div className="space-y-2">
+              <label htmlFor="orchestrator-task" className="text-sm font-medium">
+                Task
+              </label>
+              <Textarea
+                id="orchestrator-task"
+                value={task}
+                onChange={(event) => setTask(event.target.value)}
+                placeholder="Describe what you want planned and reviewed"
+                aria-describedby="orchestrator-task-count"
+              />
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <span
+                  id="orchestrator-task-count"
+                  className={`font-mono text-[11px] ${tooLong ? "text-deny" : "text-subtle"}`}
+                >
+                  {task.length.toLocaleString("en-US")} / 4,000
+                </span>
+                <Button disabled={pending || tooLong || !task.trim()} onClick={() => void submit()}>
+                  {pending ? "Starting" : "Start run"}
+                </Button>
+              </div>
+            </div>
+            {notice ? (
+              <p role="alert" className="text-sm text-deny">
+                {notice}
+              </p>
+            ) : null}
+            {runs.length === 0 ? (
+              <p className="text-sm text-muted">No runs yet.</p>
+            ) : (
+              <ul className="space-y-2">
+                {runs.map((run) => {
+                  const badge = stateBadge(run.state, run.failureCode);
+                  const open = openId === run.id;
+                  return (
+                    <li
+                      key={run.id}
+                      className="rounded-lg bg-bg p-3 shadow-[inset_0_0_0_1px_var(--color-border)]"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div className="min-w-0 flex-1">
+                          <p className="break-words text-sm">{run.task}</p>
+                          <p className="mt-1 font-mono text-[11px] text-subtle">
+                            {formatAgo(run.createdAt)} · {run.callsUsed} model{" "}
+                            {run.callsUsed === 1 ? "call" : "calls"}
+                          </p>
+                        </div>
+                        <Badge tone={badge.tone}>{badge.label}</Badge>
+                      </div>
+                      <div className="mt-3 flex flex-wrap gap-2">
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          aria-expanded={open}
+                          onClick={() => toggle(run.id)}
+                        >
+                          {open ? "Hide details" : "Show details"}
+                        </Button>
+                        {isActiveState(run.state) ? (
+                          <Button size="sm" variant="deny" onClick={() => void cancel(run.id)}>
+                            Cancel run
+                          </Button>
+                        ) : null}
+                      </div>
+                      {open ? <RunDetails detail={detail?.id === run.id ? detail : null} /> : null}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </>
+        )}
+      </CardBody>
+    </Card>
+  );
+}
+
+function RunDetails({ detail }: { detail: RunDetail | null }) {
+  if (!detail) return <p className="mt-3 text-sm text-muted">Loading details</p>;
+  return (
+    <div className="mt-3 space-y-3 border-t border-border pt-3">
+      {detail.steps.length === 0 ? (
+        <p className="text-sm text-muted">No plan was recorded for this run.</p>
+      ) : (
+        <ol className="space-y-3">
+          {detail.steps.map((step) => {
+            const note = stepNote(step.state);
+            return (
+              <li key={step.index} className="text-sm">
+                <div className="font-mono text-[11px] text-subtle">
+                  Step {step.index + 1} · {step.kind}
+                </div>
+                <p className="break-words">{step.instruction}</p>
+                {note ? <p className="mt-1 text-xs text-muted">{note}</p> : null}
+                {step.output ? (
+                  <p className="mt-1 whitespace-pre-wrap break-words rounded-md bg-bg-subtle p-2 text-xs">
+                    {step.output}
+                  </p>
+                ) : null}
+              </li>
+            );
+          })}
+        </ol>
+      )}
+      {detail.verdict ? (
+        <div className="text-sm">
+          <div className="font-mono text-[11px] text-subtle">Reviewer verdict (advisory)</div>
+          <p>{detail.verdict}</p>
+          {detail.reviewReasons.length > 0 ? (
+            <ul className="mt-1 list-disc space-y-1 pl-5 text-xs text-muted">
+              {detail.reviewReasons.map((reason, index) => (
+                <li key={index} className="break-words">
+                  {reason}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </div>
+      ) : null}
+      <p className="font-mono text-[11px] text-subtle">
+        {detail.receipts.length} {detail.receipts.length === 1 ? "receipt" : "receipts"} ·{" "}
+        {detail.chain.ok ? "chain verified" : "chain check failed"} · {detail.callsUsed} of{" "}
+        {detail.maxCalls} model calls
+      </p>
+    </div>
+  );
+}
