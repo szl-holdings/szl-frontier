@@ -1,0 +1,148 @@
+/**
+ * Operator run API as pure handlers: identity and the allow-list are passed
+ * in, so every rule here is testable without a server. The routes under
+ * src/routes/api/orchestrator/ only resolve the session and call these.
+ */
+import { isOperator } from "../../auth/operators.ts";
+import { verifyChain } from "./receipt-chain.ts";
+import {
+  ALLOWED_TARGETS,
+  cancelRun,
+  startRun,
+  withStaleCheck,
+  type EngineDeps,
+} from "./engine.ts";
+import type { RunRecord } from "./store.ts";
+
+export const RUN_SCHEMA = "szl.frontier.orchestrator-run/v1";
+export const LIST_LIMIT = 20;
+
+export type HttpUser = { id: string; email: string | null };
+export type HttpDeps = {
+  engine: EngineDeps;
+  user: HttpUser | null;
+  allowlist: string[];
+  /** Start executing a queued run in the background. Called once per created run. */
+  schedule: (runId: string) => void;
+};
+export type HttpResult = { status: number; body: Record<string, unknown> };
+
+const envelope = (fields: Record<string, unknown>): Record<string, unknown> => ({
+  schema: RUN_SCHEMA,
+  productionAuthorization: false,
+  authority: "NONE",
+  ...fields,
+});
+const refuse = (status: number, error: string): HttpResult => ({ status, body: envelope({ error }) });
+
+/** 401 for no session, 403 for a session that is not an allow-listed operator. */
+function gate(deps: HttpDeps): { user: HttpUser } | HttpResult {
+  if (!deps.user) return refuse(401, "UNAUTHENTICATED");
+  if (!isOperator(deps.user.email, deps.allowlist)) return refuse(403, "NOT_OPERATOR");
+  return { user: deps.user };
+}
+
+function summary(run: RunRecord, nowMs: number): Record<string, unknown> {
+  const view = withStaleCheck(run, nowMs);
+  return {
+    id: view.id,
+    task: view.task,
+    target: view.target,
+    state: view.state,
+    failureCode: view.failureCode,
+    verdict: view.verdict,
+    reviewReasons: view.reviewReasons,
+    createdAt: view.createdAt,
+    updatedAt: view.updatedAt,
+    callsUsed: view.lease.callsUsed,
+    maxCalls: view.lease.maxCalls,
+  };
+}
+
+async function detail(deps: HttpDeps, run: RunRecord): Promise<Record<string, unknown>> {
+  return {
+    ...summary(run, deps.engine.now()),
+    steps: (await deps.engine.store.getSteps(run.id)).map((step) => ({
+      index: step.index,
+      kind: step.kind,
+      instruction: step.instruction,
+      state: step.state,
+      output: step.output,
+    })),
+    receipts: run.receipts,
+    chain: await verifyChain(run.receipts),
+  };
+}
+
+export async function handleCreate(deps: HttpDeps, body: unknown): Promise<HttpResult> {
+  const who = gate(deps);
+  if ("status" in who) return who;
+  if (!body || typeof body !== "object" || Array.isArray(body)) return refuse(400, "INVALID_BODY");
+  const { task, target, ...rest } = body as { task?: unknown; target?: unknown };
+  if (typeof task !== "string" || Object.keys(rest).length > 0) return refuse(400, "INVALID_BODY");
+  if (target !== undefined && typeof target !== "string") return refuse(400, "INVALID_BODY");
+
+  const started = await startRun(deps.engine, {
+    operatorId: who.user.id,
+    operatorEmail: who.user.email ?? "",
+    task,
+    target: target ?? ALLOWED_TARGETS[0],
+  });
+  if (!started.ok) return refuse(started.code === "RUN_LIMIT" ? 429 : 400, started.code);
+  deps.schedule(started.run.id);
+  return { status: 202, body: envelope({ run: summary(started.run, deps.engine.now()) }) };
+}
+
+export async function handleList(deps: HttpDeps): Promise<HttpResult> {
+  const who = gate(deps);
+  if ("status" in who) return who;
+  const runs = await deps.engine.store.listRuns(who.user.id, LIST_LIMIT);
+  const nowMs = deps.engine.now();
+  return { status: 200, body: envelope({ runs: runs.map((run) => summary(run, nowMs)) }) };
+}
+
+export async function handleGet(deps: HttpDeps, runId: string): Promise<HttpResult> {
+  const who = gate(deps);
+  if ("status" in who) return who;
+  const run = await deps.engine.store.getRun(runId);
+  // Another operator's run is indistinguishable from a missing one.
+  if (!run || run.operatorId !== who.user.id) return refuse(404, "NOT_FOUND");
+  return { status: 200, body: envelope({ run: await detail(deps, run) }) };
+}
+
+export async function handleCancel(deps: HttpDeps, runId: string): Promise<HttpResult> {
+  const who = gate(deps);
+  if ("status" in who) return who;
+  const cancelled = await cancelRun(deps.engine, runId, who.user.id);
+  if (!cancelled.ok) {
+    return refuse(cancelled.code === "NOT_FOUND" ? 404 : 409, cancelled.code);
+  }
+  const run = await deps.engine.store.getRun(runId);
+  if (!run) return refuse(404, "NOT_FOUND");
+  return { status: 200, body: envelope({ run: await detail(deps, run) }) };
+}
+
+/**
+ * Run the same-site guard, then the handler, and turn any thrown error into a
+ * refusal. Only short codes leave the server: error text is never echoed.
+ */
+export async function guarded(
+  assertSameSite: () => void,
+  work: () => Promise<HttpResult>,
+): Promise<HttpResult> {
+  try {
+    assertSameSite();
+  } catch {
+    return refuse(403, "CROSS_SITE_BLOCKED");
+  }
+  try {
+    return await work();
+  } catch (err) {
+    const e = err as { name?: unknown; status?: unknown; message?: unknown } | null;
+    if (e?.name === "PreviewHttpError" && typeof e.status === "number" && typeof e.message === "string") {
+      return refuse(e.status, e.message);
+    }
+    if (e?.status === 401) return refuse(401, "UNAUTHENTICATED");
+    return refuse(503, "SERVER_UNAVAILABLE");
+  }
+}
