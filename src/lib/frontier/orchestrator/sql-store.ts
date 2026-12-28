@@ -1,0 +1,231 @@
+/**
+ * Postgres / PGlite run store.
+ *
+ * The schema is applied by the store itself, once per process, with idempotent
+ * statements. It is not a file under migrations/: the deploy build has no
+ * database URL, so a migration file there would never reach the production
+ * database, and it would make every build with a URL open a connection.
+ */
+import type { CapabilityLease } from "../leases.ts";
+import type { ChainLink } from "./receipt-chain.ts";
+import type { Verdict } from "./parse.ts";
+import {
+  TERMINAL_STATES,
+  type RunRecord,
+  type RunState,
+  type RunStore,
+  type StepRecord,
+} from "./store.ts";
+
+/** The `.query()` half of `Sql` from `@/lib/db`; kept structural so tests need no bundler. */
+export type SqlLike = {
+  query<T = Record<string, unknown>>(text: string, params?: unknown[]): Promise<T[]>;
+};
+
+type RunRow = {
+  id: string;
+  operator_id: string;
+  operator_email: string;
+  task: string;
+  target: string;
+  state: string;
+  failure_code: string | null;
+  verdict: string | null;
+  review_reasons: unknown;
+  lease: unknown;
+  receipts: unknown;
+  created_at: Date | string;
+  updated_at: Date | string;
+};
+type StepRow = {
+  run_id: string;
+  idx: number;
+  kind: string;
+  instruction: string;
+  state: string;
+  output: string | null;
+};
+
+const iso = (value: Date | string): string => new Date(value).toISOString();
+const json = <T>(value: unknown): T => (typeof value === "string" ? JSON.parse(value) : value) as T;
+
+function toRun(row: RunRow): RunRecord {
+  return {
+    id: row.id,
+    operatorId: row.operator_id,
+    operatorEmail: row.operator_email,
+    task: row.task,
+    target: row.target,
+    state: row.state as RunState,
+    failureCode: row.failure_code,
+    verdict: row.verdict as Verdict | null,
+    reviewReasons: json<string[]>(row.review_reasons),
+    createdAt: iso(row.created_at),
+    updatedAt: iso(row.updated_at),
+    lease: json<CapabilityLease>(row.lease),
+    receipts: json<ChainLink[]>(row.receipts),
+  };
+}
+
+const PATCH_COLUMNS = {
+  state: ["state", (v: unknown) => v],
+  failureCode: ["failure_code", (v: unknown) => v],
+  verdict: ["verdict", (v: unknown) => v],
+  reviewReasons: ["review_reasons", (v: unknown) => JSON.stringify(v)],
+  lease: ["lease", (v: unknown) => JSON.stringify(v)],
+  receipts: ["receipts", (v: unknown) => JSON.stringify(v)],
+  updatedAt: ["updated_at", (v: unknown) => v],
+} as const;
+
+export const ORCHESTRATOR_SCHEMA: readonly string[] = [
+  `create table if not exists orchestrator_runs (
+     id text primary key,
+     operator_id text not null,
+     operator_email text not null,
+     task text not null,
+     target text not null,
+     state text not null,
+     failure_code text,
+     verdict text,
+     review_reasons jsonb not null default '[]'::jsonb,
+     lease jsonb not null,
+     receipts jsonb not null default '[]'::jsonb,
+     created_at timestamptz not null,
+     updated_at timestamptz not null
+   )`,
+  `create index if not exists orchestrator_runs_operator_created_idx
+     on orchestrator_runs (operator_id, created_at desc)`,
+  `create table if not exists orchestrator_steps (
+     run_id text not null references orchestrator_runs (id) on delete cascade,
+     idx integer not null,
+     kind text not null,
+     instruction text not null,
+     state text not null,
+     output text,
+     primary key (run_id, idx)
+   )`,
+];
+
+export function createSqlStore(rawSql: () => Promise<SqlLike>): RunStore {
+  let ready: Promise<SqlLike> | null = null;
+  const getSql = (): Promise<SqlLike> => {
+    ready ??= (async () => {
+      const sql = await rawSql();
+      for (const statement of ORCHESTRATOR_SCHEMA) await sql.query(statement);
+      return sql;
+    })().catch((err) => {
+      ready = null; // a failed setup is retried on the next call
+      throw err;
+    });
+    return ready;
+  };
+  return {
+    async createRun(run) {
+      const sql = await getSql();
+      await sql.query(
+        `insert into orchestrator_runs
+           (id, operator_id, operator_email, task, target, state, failure_code, verdict,
+            review_reasons, lease, receipts, created_at, updated_at)
+         values ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10::jsonb,$11::jsonb,$12,$13)`,
+        [
+          run.id,
+          run.operatorId,
+          run.operatorEmail,
+          run.task,
+          run.target,
+          run.state,
+          run.failureCode,
+          run.verdict,
+          JSON.stringify(run.reviewReasons),
+          JSON.stringify(run.lease),
+          JSON.stringify(run.receipts),
+          run.createdAt,
+          run.updatedAt,
+        ],
+      );
+    },
+    async getRun(id) {
+      const sql = await getSql();
+      const rows = await sql.query<RunRow>("select * from orchestrator_runs where id = $1", [id]);
+      return rows[0] ? toRun(rows[0]) : null;
+    },
+    async listRuns(operatorId, limit) {
+      const sql = await getSql();
+      const rows = await sql.query<RunRow>(
+        "select * from orchestrator_runs where operator_id = $1 order by created_at desc limit $2",
+        [operatorId, limit],
+      );
+      return rows.map(toRun);
+    },
+    async countActive(operatorId) {
+      const sql = await getSql();
+      const rows = await sql.query<{ n: number | string | bigint }>(
+        "select count(*) as n from orchestrator_runs where operator_id = $1 and not (state = any($2::text[]))",
+        [operatorId, [...TERMINAL_STATES]],
+      );
+      return Number(rows[0]?.n ?? 0);
+    },
+    async updateRun(id, patch) {
+      const sets: string[] = [];
+      const params: unknown[] = [id];
+      for (const key of Object.keys(PATCH_COLUMNS) as (keyof typeof PATCH_COLUMNS)[]) {
+        if (!(key in patch)) continue;
+        const [column, encode] = PATCH_COLUMNS[key];
+        params.push(encode(patch[key]));
+        const cast = column === "review_reasons" || column === "lease" || column === "receipts" ? "::jsonb" : "";
+        sets.push(`${column} = $${params.length}${cast}`);
+      }
+      const sql = await getSql();
+      const rows = sets.length
+        ? await sql.query(`update orchestrator_runs set ${sets.join(", ")} where id = $1 returning id`, params)
+        : await sql.query("select id from orchestrator_runs where id = $1", params);
+      if (rows.length === 0) throw new Error("RUN_NOT_FOUND");
+    },
+    async putSteps(runId, steps) {
+      const sql = await getSql();
+      await sql.query("delete from orchestrator_steps where run_id = $1", [runId]);
+      for (const step of steps) {
+        await sql.query(
+          "insert into orchestrator_steps (run_id, idx, kind, instruction, state, output) values ($1,$2,$3,$4,$5,$6)",
+          [runId, step.index, step.kind, step.instruction, step.state, step.output],
+        );
+      }
+    },
+    async updateStep(runId, index, patch) {
+      const sets: string[] = [];
+      const params: unknown[] = [runId, index];
+      if ("state" in patch) {
+        params.push(patch.state);
+        sets.push(`state = $${params.length}`);
+      }
+      if ("output" in patch) {
+        params.push(patch.output);
+        sets.push(`output = $${params.length}`);
+      }
+      if (sets.length === 0) return;
+      const sql = await getSql();
+      const rows = await sql.query(
+        `update orchestrator_steps set ${sets.join(", ")} where run_id = $1 and idx = $2 returning idx`,
+        params,
+      );
+      if (rows.length === 0) throw new Error("STEP_NOT_FOUND");
+    },
+    async getSteps(runId) {
+      const sql = await getSql();
+      const rows = await sql.query<StepRow>(
+        "select * from orchestrator_steps where run_id = $1 order by idx asc",
+        [runId],
+      );
+      return rows.map(
+        (row): StepRecord => ({
+          runId: row.run_id,
+          index: row.idx,
+          kind: row.kind as StepRecord["kind"],
+          instruction: row.instruction,
+          state: row.state as StepRecord["state"],
+          output: row.output,
+        }),
+      );
+    },
+  };
+}
