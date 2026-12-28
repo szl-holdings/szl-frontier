@@ -107,3 +107,11 @@ export function evaluationLeaseBook() {
     leases: [observe, denied],
   };
 }
+
+/** Count one call against a lease. Returns a new lease; the input is never mutated. */
+export function consumeCall(lease: CapabilityLease, target: string, nowIso: string): CapabilityLease {
+  assertUsable(lease, target, nowIso);
+  const { state: _state, ...rest } = lease;
+  const next = { ...rest, callsUsed: lease.callsUsed + 1 };
+  return { ...next, state: leaseState(next, nowIso) };
+}
