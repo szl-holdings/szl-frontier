@@ -65,6 +65,9 @@ export type OllamaCompletionReceipt = {
   finishReason: "stop";
   latencyMs: number;
   attempts: number;
+  /** Provider counters for the accepted response only. Earlier receipts omit these. */
+  inputTokens?: number | null;
+  outputTokens?: number | null;
   signature: "UNSIGNED_HONEST";
   productionAuthorization: false;
 };
@@ -113,6 +116,11 @@ function providerWaitMs(header: string, nowMs: number): number | null {
 function isAbort(err: unknown): boolean {
   const name = (err as { name?: unknown } | null)?.name;
   return name === "TimeoutError" || name === "AbortError";
+}
+
+// Missing or malformed usage cannot become a zero or a billing estimate.
+function reportedTokens(value: unknown): number | null {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
 }
 
 const MAX_RESPONSE_BYTES = 1_000_000;
@@ -243,6 +251,8 @@ export async function completeOllama(
           message?: { role?: unknown; content?: unknown; tool_calls?: unknown; images?: unknown };
           done?: unknown;
           done_reason?: unknown;
+          prompt_eval_count?: unknown;
+          eval_count?: unknown;
         } | null;
         if (parsed?.done !== true || parsed.done_reason !== "stop") {
           return fail(
@@ -272,6 +282,8 @@ export async function completeOllama(
           responseSha256: await sha256Hex(text),
           finishReason: "stop",
           latencyMs: Math.max(0, now() - started),
+          inputTokens: reportedTokens(parsed.prompt_eval_count),
+          outputTokens: reportedTokens(parsed.eval_count),
           attempts: attempt,
           signature: "UNSIGNED_HONEST",
           productionAuthorization: false,
