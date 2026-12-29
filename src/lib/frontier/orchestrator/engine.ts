@@ -317,6 +317,12 @@ export async function executeRun(deps: EngineDeps, runId: string): Promise<void>
     if (err instanceof RunStopped) return;
     const code = err instanceof RunFailure ? err.code : "INTERNAL_ERROR";
     try {
+      // A successful database write can lose its acknowledgement. Close from
+      // the stored chain so a late error cannot erase a committed proposal.
+      const saved = await store.getRun(runId);
+      if (!saved || isTerminal(saved.state)) return;
+      lease = saved.lease;
+      receipts = saved.receipts;
       await close("FAILED", code, null, []);
     } catch {
       // The run ended underneath us or storage is down; the stale check covers it.

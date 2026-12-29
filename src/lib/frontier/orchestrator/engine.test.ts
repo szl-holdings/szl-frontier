@@ -402,3 +402,23 @@ test("retained code stays unapproved when the last reservation expires before re
   assert.equal(run.verdict,null);
   assert.equal((await h.store.getSteps(id))[1].output,PATCH);
 });
+
+test("a lost write acknowledgement preserves proposal evidence", async () => {
+  const plan = JSON.stringify({ steps: [{kind:"code", instruction:"draft a test"}] });
+  const h = harness([plan, PATCH]);
+  const save = h.store.commitStep;
+  h.store.commitStep = async (...args) => {
+    assert.equal(await save(...args), true);
+    throw new Error("acknowledgement lost");
+  };
+  const id = await started(h);
+  await executeRun(h.deps, id);
+  const run = (await h.store.getRun(id))!;
+  assert.equal(run.state, "FAILED");
+  assert.equal(run.verdict, null);
+  assert.equal((await h.store.getSteps(id))[0].output, PATCH);
+  assert.deepEqual(run.receipts.map(r => r.kind), [
+    "orchestrator-plan", "orchestrator-proposal", "orchestrator-close",
+  ]);
+  assert.deepEqual(await verifyChain(run.receipts), { ok: true });
+});
