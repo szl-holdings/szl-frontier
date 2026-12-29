@@ -17,6 +17,10 @@ export type RunState =
 export const TERMINAL_STATES: readonly RunState[] = ["PROPOSED", "COMPLETE", "DISPUTED", "FAILED", "CANCELLED"];
 export const isTerminal = (state: RunState): boolean => TERMINAL_STATES.includes(state);
 
+export const STALE_AFTER_MS = 900_000;
+export const staleCutoff = (at: string) => new Date(Date.parse(at) - STALE_AFTER_MS).toISOString();
+const later = (a: string, b: string) => Date.parse(a) >= Date.parse(b) ? a : b;
+
 export type StepState = "PENDING" | "PROPOSED" | "DONE" | "FAILED" | "DEFERRED_NO_WORKER";
 
 export type RunRecord = {
@@ -56,6 +60,7 @@ export interface RunStore {
   createRun(run: RunRecord): Promise<void>;
   /** Create the run only if the operator has fewer than `limit` active runs. Atomic. */
   createRunWithinLimit(run: RunRecord, limit: number): Promise<boolean>;
+  expireStale(operatorId: string, at: string, onlyId?: string): Promise<void>;
   claimRun(id: string, updatedAt: string): Promise<boolean>;
   getRun(id: string): Promise<RunRecord | null>;
   listRuns(operatorId: string, limit: number): Promise<RunRecord[]>;
@@ -88,10 +93,22 @@ export function createMemoryStore(): RunStore {
       runs.set(run.id, copy(run));
       return true;
     },
+    async expireStale(operatorId, at, onlyId) {
+      const cutoff = Date.parse(staleCutoff(at));
+      for (const [id, run] of runs) {
+        if (run.operatorId !== operatorId || (onlyId !== undefined && id !== onlyId)) continue;
+        if (isTerminal(run.state) || Date.parse(run.updatedAt) >= cutoff) continue;
+        runs.set(id, { ...run, state: "FAILED", failureCode: "INTERRUPTED", updatedAt: at });
+      }
+    },
     async claimRun(id, updatedAt) {
       const run = runs.get(id);
       if (run?.state !== "QUEUED") return false;
-      runs.set(id, { ...run, state: "PLANNING", updatedAt });
+      if (Date.parse(run.updatedAt) < Date.parse(staleCutoff(updatedAt))) {
+        runs.set(id, { ...run, state: "FAILED", failureCode: "INTERRUPTED", updatedAt });
+        return false;
+      }
+      runs.set(id, { ...run, state: "PLANNING", updatedAt: later(run.updatedAt, updatedAt) });
       return true;
     },
     async getRun(id) {
@@ -117,7 +134,8 @@ export function createMemoryStore(): RunStore {
     async updateRunIfActive(id, patch) {
       const run = runs.get(id);
       if (!run || isTerminal(run.state)) return false;
-      runs.set(id, { ...run, ...copy(patch) });
+      if (patch.updatedAt && Date.parse(run.updatedAt) < Date.parse(staleCutoff(patch.updatedAt))) return false;
+      runs.set(id, { ...run, ...copy(patch), updatedAt: later(run.updatedAt, patch.updatedAt ?? run.updatedAt) });
       return true;
     },
     async putSteps(runId, list) {
@@ -137,13 +155,13 @@ export function createMemoryStore(): RunStore {
     },
     async commitStep(runId, step, receipts, updatedAt) {
       const run = runs.get(runId);
-      if (!run || run.state !== "WORKING") return false;
+      if (!run || run.state !== "WORKING" || Date.parse(run.updatedAt) < Date.parse(staleCutoff(updatedAt))) return false;
       const target = steps.get(runId)?.find(s => s.index === step.index);
       if (!target || target.state !== "PENDING") return false;
       const saved = copy(receipts);
       target.output = step.output;
       target.state = step.state;
-      runs.set(runId,{ ...run, receipts: saved, updatedAt });
+      runs.set(runId, { ...run, receipts: saved, updatedAt: later(run.updatedAt, updatedAt) });
       return true;
     },
     async getSteps(runId) {

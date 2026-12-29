@@ -11,6 +11,7 @@ import type { ChainLink } from "./receipt-chain.ts";
 import type { Verdict } from "./parse.ts";
 import {
   TERMINAL_STATES,
+  staleCutoff,
   type RunPatch,
   type RunRecord,
   type RunState,
@@ -165,17 +166,28 @@ export function createSqlStore(rawSql: () => Promise<SqlLike>): RunStore {
       params.push(encode(patch[key]));
       const cast =
         column === "review_reasons" || column === "lease" || column === "receipts" ? "::jsonb" : "";
-      sets.push(`${column} = $${params.length}${cast}`);
+      sets.push(activeOnly && column === "updated_at"
+        ? `updated_at = greatest(updated_at, $${params.length}::timestamptz)`
+        : `${column} = $${params.length}${cast}`);
     }
     let guard = "";
     if (activeOnly) {
       params.push([...TERMINAL_STATES]);
       guard = ` and not (state = any($${params.length}::text[]))`;
+      if (patch.updatedAt) {
+        params.push(staleCutoff(patch.updatedAt));
+        guard += ` and updated_at >= $${params.length}::timestamptz`;
+      }
     }
     const sql = await getSql();
+    // A delayed executor must never queue behind a newer writer and then
+    // publish its old answer. Fail the statement on a busy parent row.
+    const target = activeOnly
+      ? `id in (select id from orchestrator_runs where id = $1${guard} for update nowait)`
+      : "id = $1";
     const rows = sets.length
       ? await sql.query(
-          `update orchestrator_runs set ${sets.join(", ")} where id = $1${guard} returning id`,
+          `update orchestrator_runs set ${sets.join(", ")} where ${target} returning id`,
           params,
         )
       : await sql.query(`select id from orchestrator_runs where id = $1${guard}`, params);
@@ -195,13 +207,28 @@ export function createSqlStore(rawSql: () => Promise<SqlLike>): RunStore {
       }
       return false;
     },
+    async expireStale(operatorId, at, onlyId) {
+      const sql = await getSql();
+      // Recheck freshness on the write so a newer heartbeat wins.
+      await sql.query(
+        `update orchestrator_runs
+         set state='FAILED', failure_code='INTERRUPTED', updated_at=$2::timestamptz
+         where operator_id=$1 and state in ('QUEUED','PLANNING','WORKING','REVIEWING')
+           and updated_at < $3::timestamptz and ($4::text is null or id=$4::text)`,
+        [operatorId, at, staleCutoff(at), onlyId ?? null],
+      );
+    },
     async claimRun(id, updatedAt) {
       const sql = await getSql();
-      const rows = await sql.query(
-        "update orchestrator_runs set state = 'PLANNING', updated_at = $2 where id = $1 and state = 'QUEUED' returning id",
-        [id, updatedAt],
+      const rows = await sql.query<{ state: string }>(
+        `update orchestrator_runs
+         set state=case when updated_at < $3::timestamptz then 'FAILED' else 'PLANNING' end,
+             failure_code=case when updated_at < $3::timestamptz then 'INTERRUPTED' else null end,
+             updated_at=greatest(updated_at, $2::timestamptz)
+         where id in (select id from orchestrator_runs where id=$1 and state='QUEUED' for update nowait) returning state`,
+        [id, updatedAt, staleCutoff(updatedAt)],
       );
-      return rows.length === 1;
+      return rows[0]?.state === "PLANNING";
     },
     async getRun(id) {
       const sql = await getSql();
@@ -237,7 +264,7 @@ export function createSqlStore(rawSql: () => Promise<SqlLike>): RunStore {
       // index fails atomically and an existing plan is never deleted.
       const rows = await sql.query(
         `with active as (
-           select id from orchestrator_runs where id = $1 and not (state = any($2::text[])) for update
+           select id from orchestrator_runs where id = $1 and not (state = any($2::text[])) for update nowait
          )
          insert into orchestrator_steps (run_id, idx, kind, instruction, state, output)
          select active.id, s.idx, s.kind, s.instruction, s.state, s.output
@@ -263,7 +290,7 @@ export function createSqlStore(rawSql: () => Promise<SqlLike>): RunStore {
       if (sets.length === 0) return;
       const sql = await getSql();
       const rows = await sql.query(
-        `with active as (select id from orchestrator_runs where id = $1 and not (state = any($3::text[])) for update)
+        `with active as (select id from orchestrator_runs where id = $1 and not (state = any($3::text[])) for update nowait)
          update orchestrator_steps set ${sets.join(", ")} where run_id in (select id from active) and idx = $2 returning idx`,
         params,
       );
@@ -275,15 +302,16 @@ export function createSqlStore(rawSql: () => Promise<SqlLike>): RunStore {
       // output. Failure of either write rolls back the statement as a whole.
       const rows = await sql.query(
         `with owner as (
-           select id from orchestrator_runs where id=$1 and state='WORKING' for update
+           select id from orchestrator_runs where id=$1 and state='WORKING'
+             and updated_at >= $7::timestamptz for update nowait
          ), saved as (
            update orchestrator_steps set state=$3, output=$4
            where run_id in (select id from owner) and idx=$2 and state='PENDING'
            returning run_id
          )
-         update orchestrator_runs set receipts=$5::jsonb, updated_at=$6
+         update orchestrator_runs set receipts=$5::jsonb, updated_at=greatest(updated_at, $6::timestamptz)
          where id in (select run_id from saved) returning id`,
-        [runId, step.index, step.state, step.output, JSON.stringify(receipts), updatedAt],
+        [runId, step.index, step.state, step.output, JSON.stringify(receipts), updatedAt, staleCutoff(updatedAt)],
       );
       return rows.length === 1;
     },

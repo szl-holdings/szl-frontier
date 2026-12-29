@@ -17,8 +17,8 @@ export type RunSummary = {
   reviewReasons: string[];
   createdAt: string;
   updatedAt: string;
-  callsUsed: number;
-  maxCalls: number;
+  callsUsed: number | null;
+  maxCalls: number | null;
   deferredSteps?: number;
 };
 export type RunStep = {
@@ -34,7 +34,7 @@ export type RunDetail = RunSummary & {
   receipts: { kind: string; digestSha256: string }[];
   chain: { ok: boolean };
 };
-export type RunEnvelope = { canStart?: boolean; error?: string; run?: RunDetail; runs?: RunSummary[] };
+export type RunEnvelope = { scope?: string; canStart?: boolean; error?: string; run?: RunDetail; runs?: RunSummary[] };
 
 /** Accept a server reply only when it carries the non-authorizing envelope. */
 export function readRunEnvelope(input: unknown): RunEnvelope | null {
@@ -42,11 +42,57 @@ export function readRunEnvelope(input: unknown): RunEnvelope | null {
   const data = input as Record<string, unknown>;
   if (data.schema !== RUN_SCHEMA) return null;
   if (data.productionAuthorization !== false || data.authority !== "NONE") return null;
+  if (data.scope !== undefined && (typeof data.scope !== "string" || !/^[a-f0-9]{64}$/.test(data.scope))) return null;
+  if (data.error !== undefined && typeof data.error !== "string") return null;
+  if (data.canStart !== undefined && typeof data.canStart !== "boolean") return null;
+  if (data.runs !== undefined && (!Array.isArray(data.runs) || !data.runs.every(validSummary))) return null;
+  if (data.run !== undefined && !validDetail(data.run)) return null;
   return data as RunEnvelope;
+}
+
+function validSummary(value: unknown): value is RunSummary {
+  const row = value as RunSummary | undefined;
+  if (!row || row.executed !== false || typeof row.id !== "string" || !row.id ||
+      typeof row.task !== "string" || typeof row.target !== "string" ||
+      !(isActiveState(row.state) || ["FAILED", "CANCELLED", "COMPLETE", "DISPUTED", "PROPOSED"].includes(row.state)) ||
+      !["MATCHED", "MISMATCH", "INCOMPLETE"].includes(row.evidence ?? "") ||
+      typeof row.updatedAt !== "string" || !Number.isFinite(Date.parse(row.updatedAt)) ||
+      typeof row.createdAt !== "string" || !Number.isFinite(Date.parse(row.createdAt)) ||
+      !Array.isArray(row.reviewReasons) || !row.reviewReasons.every(r => typeof r === "string") ||
+      !(row.failureCode === null || typeof row.failureCode === "string") ||
+      !(row.verdict === null || ["AGREE", "DISAGREE", "ABSTAIN"].includes(row.verdict))) return false;
+  if (row.evidence === "MISMATCH") {
+    return row.verdict === null && row.reviewReasons.length === 0 && row.latestReceipt === null &&
+      row.callsUsed === null && row.maxCalls === null;
+  }
+  if (row.callsUsed === null || row.maxCalls === null || !Number.isInteger(row.callsUsed) ||
+      !Number.isInteger(row.maxCalls) || row.callsUsed < 0 || row.callsUsed > row.maxCalls) return false;
+  if (row.evidence === "MATCHED") {
+    return row.failureCode === null && !!row.latestReceipt && (row.state === "DISPUTED"
+      ? row.verdict === "DISAGREE" || row.verdict === "ABSTAIN"
+      : (row.state === "COMPLETE" || row.state === "PROPOSED") && row.verdict === "AGREE");
+  }
+  return true;
+}
+
+function validDetail(value: unknown): value is RunDetail {
+  if (!validSummary(value)) return false;
+  const row = value as RunDetail;
+  return Array.isArray(row.steps) && row.steps.every((s, index) => s?.executed === false &&
+    s.index === index && ["code", "analysis"].includes(s.kind) && typeof s.state === "string" &&
+    typeof s.instruction === "string" && (s.output === null || typeof s.output === "string")) &&
+    Array.isArray(row.receipts) && typeof row.chain?.ok === "boolean" &&
+    (row.evidence === "MISMATCH"
+      ? row.receipts.length === 0 && row.steps.every(step => step.output === null)
+      : row.chain.ok && row.receipts.every(link => typeof link?.kind === "string" &&
+        typeof link.digestSha256 === "string" && /^[a-f0-9]{64}$/.test(link.digestSha256)) &&
+        (row.receipts.at(-1)?.digestSha256 ?? null) === row.latestReceipt &&
+        (row.evidence !== "MATCHED" || (row.steps.length > 0 && row.receipts.length === row.steps.length + 3)));
 }
 
 const REFUSALS: Record<string, string> = {
   UNAUTHENTICATED: "Sign in to start or view runs.",
+  OPERATOR_CHANGED: "Your signed-in account changed. Refresh before starting another run.",
   NOT_OPERATOR: "Your account is not on the operator list for the orchestrator.",
   CROSS_SITE_BLOCKED: "This request came from another site and was blocked.",
   MODEL_DISABLED: "Model requests are disabled. You can still read existing runs.",

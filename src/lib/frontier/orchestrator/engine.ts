@@ -10,7 +10,7 @@
 import type { OllamaRequest, OllamaResult } from "../../ai/ollama-client.ts";
 import { consumeCall, issueEvaluationLease, LeaseError } from "../leases.ts";
 import { sha256Hex, stableCanonical, type ReceiptKind } from "../receipt-envelope.ts";
-import { chainReceipt, DEFAULT_PLANNER_MODEL, DEFAULT_REVIEWER_MODEL, planRequest, workerRequest, reviewRequest, type ChainLink } from "./receipt-chain.ts";
+import { chainReceipt, REQUEST_VERSION, DEFAULT_PLANNER_MODEL, DEFAULT_REVIEWER_MODEL, planRequest, workerRequest, reviewRequest, type ChainLink } from "./receipt-chain.ts";
 import {
   parsePlan,
   parseVerdict,
@@ -18,6 +18,7 @@ import {
 } from "./parse.ts";
 import {
   isTerminal,
+  STALE_AFTER_MS,
   type RunPatch,
   type RunRecord,
   type RunState,
@@ -29,7 +30,7 @@ export { DEFAULT_PLANNER_MODEL, DEFAULT_REVIEWER_MODEL };
 export const MAX_CALLS_PER_RUN = 10; // plan + eight steps + review, including retries
 export const MAX_ACTIVE_RUNS = 2;
 export const MAX_TASK_CHARS = 4000;
-export const STALE_AFTER_MS = 900_000;
+export { STALE_AFTER_MS };
 export const LEASE_TTL_SECONDS = 3600;
 export const ALLOWED_TARGETS: readonly string[] = ["szl-holdings/szl-frontier"];
 
@@ -70,19 +71,8 @@ export async function startRun(deps: EngineDeps, input: StartInput): Promise<Sta
   if (deps.admission() !== null) return { ok: false, code: "MODEL_DISABLED" };
   if (planner.replace(/:cloud$/, "") === reviewer.replace(/:cloud$/, "")) return { ok: false, code: "SAME_MODEL" };
 
-  // A run whose executor died must not hold a slot forever: persist it as interrupted.
-  const nowMs = deps.now();
-  for (const run of await deps.store.listRuns(input.operatorId, 50)) {
-    if (!isTerminal(run.state) && withStaleCheck(run, nowMs).state === "FAILED") {
-      await deps.store.updateRunIfActive(run.id, {
-        state: "FAILED",
-        failureCode: "INTERRUPTED",
-        updatedAt: isoNow(deps),
-      });
-    }
-  }
-
   const nowIso = isoNow(deps);
+  await deps.store.expireStale(input.operatorId, nowIso);
   const id = input.requestId
     ? await sha256Hex(stableCanonical([input.operatorId, input.requestId]))
     : deps.newId();
@@ -126,12 +116,14 @@ export async function startRun(deps: EngineDeps, input: StartInput): Promise<Sta
 export type CancelResult = { ok: true } | { ok: false; code: "NOT_FOUND" | "ALREADY_TERMINAL" };
 
 export async function cancelRun(deps: EngineDeps, runId: string, operatorId: string): Promise<CancelResult> {
+  const at = isoNow(deps);
+  await deps.store.expireStale(operatorId, at, runId);
   const run = await deps.store.getRun(runId);
   if (!run || run.operatorId !== operatorId) return { ok: false, code: "NOT_FOUND" };
   // Conditional write: a run that finished in the meantime is never overwritten.
   const cancelled = await deps.store.updateRunIfActive(runId, {
     state: "CANCELLED",
-    updatedAt: isoNow(deps),
+    updatedAt: at,
   });
   return cancelled ? { ok: true } : { ok: false, code: "ALREADY_TERMINAL" };
 }
@@ -152,6 +144,16 @@ export async function executeRun(deps: EngineDeps, runId: string): Promise<void>
   if (!first || first.state !== "QUEUED") return;
   const { planner, reviewer } = models(deps);
   const { store } = deps;
+  let heartbeat = Date.parse(first.updatedAt);
+  const stamp = () => new Date(Math.max(heartbeat, deps.now())).toISOString();
+  const freshStamp = async () => {
+    const at = stamp();
+    if (Date.parse(at) - heartbeat > STALE_AFTER_MS) {
+      await store.expireStale(first.operatorId, at, runId);
+      throw new RunStopped();
+    }
+    return at;
+  };
   let lease = first.lease;
   let receipts: ChainLink[] = first.receipts;
 
@@ -161,8 +163,10 @@ export async function executeRun(deps: EngineDeps, runId: string): Promise<void>
    * nothing more is recorded.
    */
   const write = async (patch: RunPatch): Promise<void> => {
-    const written = await store.updateRunIfActive(runId, { ...patch, updatedAt: isoNow(deps) });
+    const updatedAt = await freshStamp();
+    const written = await store.updateRunIfActive(runId, { ...patch, updatedAt });
     if (!written) throw new RunStopped();
+    heartbeat = Date.parse(updatedAt);
   };
   const advance = (state: RunState): Promise<void> => write({ state });
   const link = (kind: ReceiptKind, body: Record<string, unknown>): Promise<ChainLink> =>
@@ -170,7 +174,7 @@ export async function executeRun(deps: EngineDeps, runId: string): Promise<void>
       kind,
       body: { runId, ...body },
       prev: receipts.at(-1) ?? null,
-      producedAt: isoNow(deps),
+      producedAt: stamp(),
     });
   const receipt = async (kind: ReceiptKind, body: Record<string, unknown>): Promise<void> => {
     const next = [...receipts, await link(kind, body)];
@@ -182,11 +186,17 @@ export async function executeRun(deps: EngineDeps, runId: string): Promise<void>
     if (deps.admission() !== null) throw new RunFailure("MODEL_DISABLED");
     let charged;
     try {
-      charged = consumeCall(lease, first.target, isoNow(deps));
+      charged = consumeCall(lease, first.target, stamp());
     } catch (err) {
       throw new RunFailure(err instanceof LeaseError ? err.code : "LEASE_ERROR");
     }
     await write({ lease: charged });
+    // Recheck after a slow reservation. A cancellation can win while the
+    // database acknowledgement is in flight. Never refund an uncertain call.
+    const reserved = await store.getRun(runId);
+    if (!reserved || isTerminal(reserved.state)) throw new RunStopped();
+    if (deps.admission() !== null) throw new RunFailure("MODEL_DISABLED");
+    await freshStamp();
     lease = charged;
   };
   const call = async (req: OllamaRequest) => {
@@ -211,7 +221,9 @@ export async function executeRun(deps: EngineDeps, runId: string): Promise<void>
   };
 
   // Only a confirmed claimant may record a terminal outcome.
-  if (!(await store.claimRun(runId, isoNow(deps)))) return;
+  const claimedAt = stamp();
+  if (!(await store.claimRun(runId, claimedAt))) return;
+  heartbeat = Date.parse(claimedAt);
   try {
     if (deps.admission() !== null) throw new RunFailure("MODEL_DISABLED");
     if (planner.replace(/:cloud$/, "") === reviewer.replace(/:cloud$/, "")) throw new RunFailure("SAME_MODEL");
@@ -226,8 +238,10 @@ export async function executeRun(deps: EngineDeps, runId: string): Promise<void>
       state: "PENDING",
       output: null,
     }));
+    await freshStamp();
     await store.putSteps(runId, steps);
     await receipt("orchestrator-plan", {
+      requestVersion: REQUEST_VERSION,
       model: planner,
       target: first.target,
       taskSha256: await sha256Hex(first.task),
@@ -246,6 +260,7 @@ export async function executeRun(deps: EngineDeps, runId: string): Promise<void>
       } catch (err) {
         // Only a real failure marks the step; a cancelled run is left as it was.
         if (err instanceof RunFailure) {
+          await freshStamp();
           await store.updateStep(runId, step.index, { state: "FAILED" }).catch(() => undefined);
         }
         throw err;
@@ -260,7 +275,9 @@ export async function executeRun(deps: EngineDeps, runId: string): Promise<void>
         completionDigestSha256: answered.receipt.digestSha256,
         completion: answered.receipt.payload,
       })];
-      if (!(await store.commitStep(runId, step, next, isoNow(deps)))) throw new RunStopped();
+      const savedAt = await freshStamp();
+      if (!(await store.commitStep(runId, step, next, savedAt))) throw new RunStopped();
+      heartbeat = Date.parse(savedAt);
       receipts = next;
     }
 
@@ -286,6 +303,7 @@ export async function executeRun(deps: EngineDeps, runId: string): Promise<void>
       // the stored chain so a late error cannot erase a committed proposal.
       const saved = await store.getRun(runId);
       if (!saved || isTerminal(saved.state)) return;
+      heartbeat = Math.max(heartbeat, Date.parse(saved.updatedAt));
       lease = saved.lease;
       receipts = saved.receipts;
       await close("FAILED", code, null, []);

@@ -448,6 +448,8 @@ test("every result must match the producing model and the independent review", a
     reviewEvidence({ ...run, receipts }, steps, await verifyChain(receipts));
   assert.equal(await verify(run.receipts), "MATCHED");
   for (const [index, change] of [
+    [0, {requestVersion: 3}],
+    [0, {requestVersion: undefined}],
     [1, {model: "different-worker"}],
     [2, {executed: true}],
     [2, {stepIndex: 0}],
@@ -464,7 +466,7 @@ test("every result must match the producing model and the independent review", a
       const body = link.payload.body as Record<string, unknown>;
       receipts.push(await chainReceipt({
         prev: receipts.at(-1) ?? null, kind: link.kind,
-        body: i === index ? { ...body, ...change } : body,
+        body: i === index ? JSON.parse(JSON.stringify({ ...body, ...change })) : body,
       }));
     }
     assert.equal((await verifyChain(receipts)).ok, true);
@@ -509,4 +511,102 @@ test("a separate review of different outputs cannot confirm this proposal", asyn
   const chain = await verifyChain(receipts);
   assert.equal(chain.ok, true);
   assert.equal(await reviewEvidence({...run, receipts}, steps, chain), "MISMATCH");
+});
+
+test("a stale slot is recovered even behind 51 newer terminal rows", async () => {
+  const h = harness([]);
+  const id = await started(h);
+  const old = (await h.store.getRun(id))!;
+  const createdAt = new Date(h.deps.now() + 1).toISOString();
+  for (let i = 0; i < 51; i++) {
+    await h.store.createRun({ ...old, id: "done-" + i, state: "COMPLETE", createdAt, updatedAt: createdAt });
+  }
+  h.advance(STALE_AFTER_MS + 1);
+  await started(h);
+  await started(h);
+  assert.equal((await h.store.getRun(id))?.failureCode, "INTERRUPTED");
+  assert.equal(await h.store.countActive("op1"), 2);
+});
+
+test("a delayed provider reply cannot revive an expired run", async () => {
+  const h = harness([() => { h.advance(STALE_AFTER_MS + 1); return PLAN; }]);
+  const id = await started(h);
+  await executeRun(h.deps, id);
+  assert.equal((await h.store.getRun(id))?.failureCode, "INTERRUPTED");
+  assert.deepEqual(await h.store.getSteps(id), []);
+  assert.equal(h.calls.length, 1);
+});
+
+test("a late lost acknowledgement closes from the persisted heartbeat", async () => {
+  const h = harness([PLAN, ANSWER]);
+  const save = h.store.commitStep;
+  h.store.commitStep = async (id, step, receipts) => {
+    h.advance(100_000);
+    assert.equal(await save(id, step, receipts, new Date(h.deps.now()).toISOString()), true);
+    h.advance(STALE_AFTER_MS - 100_000 + 1);
+    throw new Error("lost step acknowledgement");
+  };
+  const id = await started(h);
+  await executeRun(h.deps, id);
+  const row = (await h.store.getRun(id))!;
+  assert.equal(row.state, "FAILED");
+  assert.equal(row.failureCode, "INTERNAL_ERROR");
+  assert.equal(row.receipts.at(-1)?.kind, "orchestrator-close");
+  assert.equal(await h.store.countActive(row.operatorId), 0);
+});
+
+test("a delayed charge or planner acknowledgement cannot start more work", async () => {
+  for (const after of [1, 2]) {
+    const h = harness([PLAN]);
+    const save = h.store.updateRunIfActive;
+    let writes = 0;
+    h.store.updateRunIfActive = async (...args) => {
+      const ok = await save(...args);
+      if (++writes === after) h.advance(STALE_AFTER_MS + 1);
+      return ok;
+    };
+    const id = await started(h);
+    await executeRun(h.deps, id);
+    assert.equal(h.calls.length, after - 1);
+    assert.deepEqual(await h.store.getSteps(id), []);
+    assert.equal((await h.store.getRun(id))?.failureCode, "INTERRUPTED");
+  }
+});
+
+test("cancellation while a charge acknowledgement is in flight prevents dispatch", async () => {
+  const h = harness([PLAN]);
+  const id = await started(h);
+  const save = h.store.updateRunIfActive;
+  h.store.updateRunIfActive = async (key, patch) => {
+    const ok = await save(key, patch);
+    if (patch.lease) assert.equal((await cancelRun(h.deps, id, "op1")).ok, true);
+    return ok;
+  };
+  await executeRun(h.deps, id);
+  assert.equal(h.calls.length, 0);
+  assert.equal((await h.store.getRun(id))?.state, "CANCELLED");
+});
+
+test("older bound Kimi requests verify with their original bytes", async () => {
+  const h = harness([PLAN, ANSWER, AGREE]);
+  const id = await started(h);
+  await executeRun(h.deps, id);
+  const run = (await h.store.getRun(id))!;
+  const steps = await h.store.getSteps(id);
+  assert.deepEqual(h.calls.map(req => req.think), [false, false, false]);
+  const legacy: ChainLink[] = [];
+  for (const [index, link] of run.receipts.entries()) {
+    const body = { ...link.payload.body as Record<string, unknown> };
+    if (index < 2) {
+      delete body.requestVersion;
+      const req = { ...h.calls[index] };
+      delete req.think;
+      const original = await ok(index === 0 ? PLAN : ANSWER, req);
+      assert.ok(original.ok);
+      body.completion = original.receipt.payload;
+      body.completionDigestSha256 = original.receipt.digestSha256;
+    }
+    legacy.push(await chainReceipt({ kind: link.kind, prev: legacy.at(-1) ?? null, body }));
+  }
+  assert.equal(await reviewEvidence({ ...run, receipts: legacy }, steps, await verifyChain(legacy)), "MATCHED");
 });

@@ -173,6 +173,7 @@ test("a stale non-terminal run reads as FAILED / INTERRUPTED in get and list", a
   const run = body(await handleGet(h.deps, id)).run as Body;
   assert.deepEqual([run.state, run.failureCode], ["FAILED", "INTERRUPTED"]);
   const listed = (body(await handleList(h.deps)).runs as Body[])[0];
+  assert.equal(await h.store.countActive(OP.id), 0);
   assert.deepEqual([listed.state, listed.failureCode], ["FAILED", "INTERRUPTED"]);
 });
 
@@ -250,8 +251,8 @@ test("a retried code request keeps one reviewed proposal from the chat client to
       assert.equal(url, env.OLLAMA_BASE_URL + "/api/chat");
       const { model, messages, think, options } = JSON.parse(String(init?.body));
       const index = models.push(model) - 1;
-      assert.equal(think, index === 2 ? false : undefined);
-      if (index === 2) assert.equal(options.num_predict, 1024);
+      assert.equal(think, false);
+      assert.equal(options.num_predict, index === 2 ? 1024 : 2048);
       if (index === 0) assert.deepEqual(JSON.parse(messages[1].content), { task: request.task });
       if (index === 2) {
         const transcript = JSON.parse(messages[1].content);
@@ -319,7 +320,7 @@ test("a changed result is withheld even with the original intact chain", async (
   assert.equal(detail.steps[0].output, null);
   assert.equal(detail.verdict, null);
   assert.deepEqual(detail.reviewReasons, []);
-  assert.doesNotMatch(JSON.stringify(reply.body), /unreviewed change/);
+  assert.doesNotMatch(JSON.stringify(reply.body), /unreviewed change|Draft one test|Draft a test/);
   assert.match(evidenceLabel(detail), /mismatch/);
   const listed = readRunEnvelope((await handleList(h.deps)).body)?.runs?.[0];
   assert.ok(listed);
@@ -362,6 +363,7 @@ test("changes to the review, call count or requested task invalidate the display
     { task: "other" }, { target: "other" }, { state: "COMPLETE" as const },
     { verdict: "DISAGREE" as const }, { reviewReasons: ["edited"] },
     { lease: { ...run.lease, callsUsed: 4 } },
+    { lease: { ...run.lease, callsUsed: run.lease.maxCalls + 1 } },
     { receipts: [...run.receipts, run.receipts[3]] },
     { receipts: run.receipts.map((r, i) => i === 1 ? {...r, kind: "orchestrator-analysis" as const} : r) },
   ];
@@ -374,4 +376,80 @@ test("changes to the review, call count or requested task invalidate the display
     h.store.getSteps = async () => [{...steps[0], ...change}];
     assert.equal(readRunEnvelope((await handleGet(h.deps, id)).body)?.run?.evidence, "MISMATCH");
   }
+});
+
+test("relabeling a reviewed proposal cannot reveal results as an interrupted run", async () => {
+  const { h, id, run } = await reviewed();
+  for (const state of ["FAILED", "CANCELLED", "WORKING"] as const) {
+    for (const fields of [{}, { verdict: null, reviewReasons: [] }]) {
+      h.store.getRun = async () => ({ ...run, state, ...fields });
+      const row = readRunEnvelope((await handleGet(h.deps, id)).body)?.run;
+      assert.equal(row?.evidence, "MISMATCH");
+      assert.equal(row?.steps[0].output, null);
+      assert.equal(row?.verdict, null);
+    }
+  }
+});
+
+test("a malformed link affects only the corresponding summary", async () => {
+  const { h, run } = await reviewed();
+  const other = { ...run, id: "malformed", receipts: [null] as unknown as typeof run.receipts };
+  h.store.listRuns = async () => [other, run];
+  const rows = readRunEnvelope((await handleList(h.deps)).body)?.runs;
+  assert.deepEqual(rows?.map(row => row.evidence), ["MISMATCH", "MATCHED"]);
+});
+
+test("a reopened SQL store hides changed output even with an intact receipt chain", async () => {
+  const { h, id, run: saved, steps: originalSteps } = await reviewed();
+  const { PGlite } = await import("@electric-sql/pglite");
+  const { createSqlStore } = await import("./sql-store.ts");
+  const pg = new PGlite();
+  try {
+    await pg.waitReady;
+    const reopen = () => createSqlStore(async () => ({
+      query: async <T>(text: string, params: unknown[]) => (await pg.query<T>(text, params)).rows,
+    }));
+    const store = reopen();
+    await store.createRun({ ...saved, state: "WORKING" });
+    await store.putSteps(id, originalSteps);
+    await store.updateRun(id, { state: "PROPOSED" });
+    const reader = { ...h.deps, engine: { ...h.engine, store: reopen() } };
+    const read = async () => readRunEnvelope((await handleGet(reader, id)).body)?.run;
+    assert.equal((await read())?.evidence, "MATCHED");
+    await pg.query("update orchestrator_steps set output = $1 where run_id = $2", ["changed", id]);
+    const hidden = await read();
+    assert.equal(hidden?.evidence, "MISMATCH");
+    assert.equal(hidden?.steps[0].output, null);
+    assert.deepEqual(hidden?.receipts, []);
+    assert.equal(hidden?.verdict, null);
+    assert.equal(hidden?.chain.ok, true);
+    const list = readRunEnvelope((await handleList(reader)).body);
+    assert.equal(list?.runs?.[0].evidence, "MISMATCH");
+  } finally {
+    await pg.close();
+  }
+});
+
+test("listing recovers abandoned slots even with model work disabled", async () => {
+  const h = harness();
+  await handleCreate(h.deps, { task: "review" });
+  h.advance(STALE_AFTER_MS + 1);
+  h.engine.admission = () => "CLOUD_DISABLED";
+  const list = await handleList(h.deps);
+  assert.equal(list.status, 200);
+  assert.equal(await h.store.countActive(OP.id), 0);
+  assert.equal((await h.store.getRun(h.scheduled[0]))?.failureCode, "INTERRUPTED");
+});
+
+test("a browser draft cannot be replayed as a different signed-in operator", async () => {
+  const h = harness();
+  const scope = readRunEnvelope((await handleList(h.deps)).body)?.scope;
+  assert.match(scope ?? "", /^[a-f0-9]{64}$/);
+  const other = { id: "other", email: "other@example.test" };
+  const swapped = { ...h.deps, user: other, allowlist: [other] };
+  assert.notEqual(scope, readRunEnvelope((await handleList(swapped)).body)?.scope);
+  const response = await handleCreate(swapped, { task: "old draft", scope });
+  assert.equal(response.status, 403);
+  assert.equal(response.body.error, "OPERATOR_CHANGED");
+  assert.equal(h.scheduled.length, 0);
 });
