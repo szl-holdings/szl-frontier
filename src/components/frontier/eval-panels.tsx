@@ -1,10 +1,10 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardBody, CardHeader, CardTitle } from "@/components/ui/card";
 import { programSummary } from "@/lib/frontier/codex-program";
 import { observeEstate } from "@/lib/frontier/estate-observe";
 import { mintMembershipIdentityPin } from "@/lib/frontier/estate-pin";
-import { SOURCE, healthPayload, readyPayload, sourcePayload } from "@/lib/frontier/source";
+import { SOURCE, checkedSourceSnapshot, healthPayload, readyPayload, sourcePayload } from "@/lib/frontier/source";
 import { composeTriad, spaceTriadContract } from "@/lib/frontier/triad";
 import { threadAuditContract } from "@/lib/frontier/thread-audit";
 import { WORKSTREAMS, workstreamSummary } from "@/lib/frontier/workstreams";
@@ -215,22 +215,71 @@ export function CodexPanel({ optedIn }: { optedIn: boolean }) {
 
 export function ThreadAuditPanel() {
   const doc = threadAuditContract();
-  const source = sourcePayload();
+  const [attempt, setAttempt] = useState(0);
+  const [observation, setObservation] = useState<{
+    attempt: number;
+    source: ReturnType<typeof checkedSourceSnapshot>;
+  } | null>(null);
+  const busy = observation?.attempt !== attempt;
+  const source = busy ? null : observation?.source;
+  useEffect(() => {
+    const controller = new AbortController();
+    let mounted = true;
+    const timer = setTimeout(() => controller.abort(), 8_000);
+    async function load() {
+      const response = await fetch("/api/source", {
+        cache: "no-store", credentials: "omit", redirect: "error", signal: controller.signal,
+      });
+      if (response.status !== 200 || response.redirected ||
+          response.headers.get("content-type")?.split(";")[0].trim() !== "application/json") return null;
+      return checkedSourceSnapshot(await response.json());
+    }
+    void load().catch(() => null).then((result) => {
+      clearTimeout(timer);
+      if (mounted) setObservation({ attempt, source: result });
+    });
+    return () => {
+      mounted = false;
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [attempt]);
+  const missing = busy ? "Checking…" : "Unavailable";
   return (
     <div className="space-y-4">
-      <p className="max-w-2xl text-sm leading-relaxed text-muted">
-        Encoded thread T01–T10. Live GitHub HEAD stays UNAVAILABLE in this payload. HTTP 200 is REACHABLE.
-        Optional evaluation does not lift HOLD. Envelope authority NONE.
-      </p>
-      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
-        <Stat k="Disposition" v="HOLD" h="productionAuthorization=false" />
-        <Stat k="Inspected head" v={source.reconciledHead.slice(0, 8)} h={source.reconciledHeadClass} />
-        <Stat k="Deploy revision" v={source.deploymentSourceRevision?.slice(0, 8) ?? "UNAVAILABLE"} h={source.deploymentSourceRevisionClass} />
-        <Stat k="Source bound" v={source.deploymentSourceBound ? "YES" : "NO"} h={`modeled-pin=${source.reconciledPinMatch}`} />
-      </div>
+      <section aria-label="Deployment comparison" className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="font-semibold">Deployment comparison</h2>
+            <p className="text-sm text-muted" role="status">
+              {busy ? "Checking source revisions…" : !source ? "Source check failed. Try again." :
+                source.headMatch === "MATCH" ? "Deployment matches GitHub main." :
+                source.headMatch === "DRIFT" ? "Deployment differs from GitHub main." :
+                "Both revisions are needed to compare."}
+            </p>
+          </div>
+          <Button variant="secondary" disabled={busy} onClick={() => setAttempt((n) => n + 1)}>
+            Refresh source
+          </Button>
+        </div>
+        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+          <Stat k="Deployment" v={source?.deploymentSourceRevision?.slice(0, 10) ?? missing}
+            h={source?.deploymentSourceBound ? "Bound to deployment.json" : "Awaiting source evidence"} />
+          <Stat k="GitHub main" v={source?.liveGitHubHead?.slice(0, 10) ?? missing}
+            h={source?.liveGitHubHeadObservedAt ?? "No observation yet"} />
+          <Stat k="Inspection pin" v={SOURCE.reconciledHead.slice(0, 10)}
+            h={`Historical · ${SOURCE.reconciledHeadClass}`} />
+          <Stat k="Production" v="HOLD" h="Runtime verification required" />
+        </div>
+        <p className="text-xs text-muted">
+          {source && <>Checked {source.checkedAt}. </>}
+          GitHub observations can be reused for 90 seconds.{" "}
+          <a className="underline" href="/api/source">Open source evidence</a>
+        </p>
+      </section>
       <Card>
         <CardHeader>
-          <CardTitle>Encoded gaps</CardTitle>
+          <CardTitle>Recorded audit gaps · T01–T10</CardTitle>
         </CardHeader>
         <CardBody>
           <EstateTable

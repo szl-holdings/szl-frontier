@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { gzipSync } from "node:zlib";
 import test from "node:test";
+import { createHeadReader, MAIN_REF_URL } from "./github-head.server.ts";
 import {
+  checkedSourceSnapshot,
   deploymentSourceRequestUrl,
   fetchDeploymentSourceRevision,
   sourcePayload,
@@ -83,6 +85,45 @@ test("source identity labels modeled pin separately from deployment", () => {
   assert.equal(junk.deploymentSourceRevisionClass, "UNAVAILABLE");
 });
 
+test("only independent main and deployment observations determine live parity", () => {
+  const pin = sourcePayload().reconciledHead;
+  const revision = "a".repeat(40);
+  const observedAt = new Date().toISOString();
+  for (const [deploy, head, expected, historical] of [
+    [revision, revision, "MATCH", "DRIFT"],
+    [pin, revision, "DRIFT", "MATCH"],
+    [null, revision, "UNAVAILABLE", "UNAVAILABLE"],
+    [revision, null, "UNAVAILABLE", "DRIFT"],
+    ["abc123", revision, "UNAVAILABLE", "UNAVAILABLE"],
+    [revision, "abc123", "UNAVAILABLE", "DRIFT"],
+  ] as const) {
+    const result = sourcePayload({
+      deploymentSourceRevision: deploy,
+      githubHead: head ? { sha: head, observedAt } : null,
+    });
+    assert.equal(result.headMatch, expected);
+    assert.equal(result.reconciledPinMatch, historical);
+    assert.equal(result.productionAuthorization, false);
+    assert.equal(result.runtimeVerified, false);
+    assert.equal(result.fileAuditComplete, false);
+    assert.deepEqual(checkedSourceSnapshot(result), result);
+  }
+});
+
+test("the panel refuses inconsistent source or qualification evidence", () => {
+  const sha = "a".repeat(40);
+  const doc = sourcePayload({
+    deploymentSourceRevision: sha,
+    githubHead: { sha, observedAt: new Date().toISOString() },
+  });
+  for (const mismatch of [
+    { schema: "unknown" }, { repository: "other" }, { huggingfaceSpace: "other" },
+    { productionAuthorization: true }, { productionDisposition: "GO" }, { runtimeVerified: true },
+    { headMatch: "DRIFT" }, { deploymentSourceBound: false }, { liveGitHubHead: "abc" },
+    { liveGitHubHeadObservedAt: null }, { checkedAt: "yesterday" },
+  ]) assert.equal(checkedSourceSnapshot({ ...doc, ...mismatch }), null);
+});
+
 test("source readback uses the canonical Space only for that provider host", () => {
   const local = new Request("http://127.0.0.1:8080/api/source", {
     headers: { host: "127.0.0.1:8080" },
@@ -150,6 +191,52 @@ function deploymentResponse(opts?: {
     }),
   };
 }
+
+const refSha = "d".repeat(40);
+const refCommit = {
+  type: "commit", sha: refSha,
+  url: "https://api.github.com/repos/szl-holdings/szl-frontier/git/commits/" + refSha,
+};
+const refBody = { ref: "refs/heads/main", object: refCommit };
+
+test("simultaneous callers share one main read and expired evidence cannot mask an outage", async () => {
+  let now = Date.now();
+  let calls = 0;
+  const read = createHeadReader(async (url, init) => {
+    calls++;
+    assert.equal(url.href, MAIN_REF_URL);
+    assert.equal(init.redirect, "error");
+    assert.equal(init.credentials, "omit");
+    assert.ok(init.signal instanceof AbortSignal);
+    if (calls > 1) throw new Error("offline");
+    return deploymentResponse({ url: MAIN_REF_URL, body: JSON.stringify(refBody) });
+  }, () => now);
+  const expected = { sha: refSha, observedAt: new Date(now).toISOString() };
+  assert.deepEqual(await Promise.all([read(), read()]), [expected, expected]);
+  now += 89_999;
+  assert.deepEqual(await read(), expected);
+  assert.equal(calls, 1);
+  now++;
+  assert.equal(await read(), null);
+  assert.equal(await read(), null);
+  assert.equal(calls, 2);
+});
+
+test("main reader rejects unbound or malformed GitHub responses", async () => {
+  const good = { url: MAIN_REF_URL, body: JSON.stringify(refBody) };
+  for (const override of [
+    { status: 403 }, { status: 429 }, { redirected: true }, { contentType: "text/html" },
+    { url: MAIN_REF_URL + "/other" }, { body: "{" }, { contentLength: "1" },
+    { body: " ".repeat(16_384) + good.body, contentLength: null },
+    { body: JSON.stringify({ ...refBody, ref: "refs/heads/other" }) },
+    ...[{ type: "tag" }, { url: "https://example.org" }, { sha: "abc123" }].map((change) => ({
+      body: JSON.stringify({ ...refBody, object: { ...refCommit, ...change } }),
+    })),
+  ]) {
+    const read = createHeadReader(async () => deploymentResponse({ ...good, ...override }));
+    assert.equal(await read(), null);
+  }
+});
 
 test("deployment revision transport is bounded and redirect-intolerant", async () => {
   const calls: Array<{ url: string; init: RequestInit }> = [];

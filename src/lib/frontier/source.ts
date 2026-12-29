@@ -107,8 +107,39 @@ export const SOURCE = {
   paidWorkloadBudgetUsd: 0,
 } as const;
 
-export function classifySha(value: string | null | undefined): value is string {
+export function classifySha(value: unknown): value is string {
   return typeof value === "string" && SHA1.test(value);
+}
+
+/** Shared strict wire checks for the two independently fetched source documents. */
+export async function readSourceJson(response: DeploymentResponse, target: URL) {
+  if (response.status !== 200 || response.redirected || !response.url) return null;
+
+  const finalUrl = new URL(response.url);
+  if (finalUrl.href !== target.href) return null;
+  const mediaType = response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase();
+  if (mediaType !== "application/json") return null;
+
+  const contentLength = response.headers.get("content-length");
+  if (contentLength !== null) {
+    if (!/^\d+$/.test(contentLength)) return null;
+    const declaredBytes = Number(contentLength);
+    if (
+      !Number.isSafeInteger(declaredBytes) ||
+      declaredBytes < 1 ||
+      declaredBytes > DEPLOYMENT_JSON_MAX_BYTES
+    ) {
+      return null;
+    }
+  }
+
+  const bytes = await readBoundedDeploymentBody(response.body);
+  if (!bytes) return null;
+  if (contentLength !== null && Number(contentLength) !== bytes.byteLength) return null;
+  const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  const body: unknown = JSON.parse(text);
+  if (!body || typeof body !== "object" || Array.isArray(body)) return null;
+  return body as Record<string, unknown>;
 }
 
 /**
@@ -143,33 +174,8 @@ export async function fetchDeploymentSourceRevision(
       redirect: "error",
       signal: controller.signal,
     });
-    if (response.status !== 200 || response.redirected || !response.url) return null;
-
-    const finalUrl = new URL(response.url);
-    if (finalUrl.href !== target.href) return null;
-    const mediaType = response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase();
-    if (mediaType !== "application/json") return null;
-
-    const contentLength = response.headers.get("content-length");
-    if (contentLength !== null) {
-      if (!/^\d+$/.test(contentLength)) return null;
-      const declaredBytes = Number(contentLength);
-      if (
-        !Number.isSafeInteger(declaredBytes) ||
-        declaredBytes < 1 ||
-        declaredBytes > DEPLOYMENT_JSON_MAX_BYTES
-      ) {
-        return null;
-      }
-    }
-
-    const bytes = await readBoundedDeploymentBody(response.body);
-    if (!bytes) return null;
-    if (contentLength !== null && Number(contentLength) !== bytes.byteLength) return null;
-    const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-    const body: unknown = JSON.parse(text);
-    if (!body || typeof body !== "object" || Array.isArray(body)) return null;
-    const identity = body as Record<string, unknown>;
+    const identity = await readSourceJson(response, target);
+    if (!identity) return null;
     if (
       identity.schema !== DEPLOYMENT_SOURCE_SCHEMA ||
       identity.source_repository !== SOURCE.repository ||
@@ -257,7 +263,17 @@ export function readyPayload(opts: { catalogLoaded: boolean; engineHydratable: b
   };
 }
 
-export function sourcePayload(opts?: { deploymentSourceRevision?: string | null }) {
+export type HeadObservation = { sha: string; observedAt: string };
+
+function isoTime(value: unknown): value is string {
+  return typeof value === "string" && Number.isFinite(Date.parse(value)) &&
+    new Date(value).toISOString() === value;
+}
+
+export function sourcePayload(opts?: {
+  deploymentSourceRevision?: string | null;
+  githubHead?: HeadObservation | null;
+}) {
   const deployRaw = opts?.deploymentSourceRevision ?? null;
   const deploymentSourceRevision = classifySha(deployRaw) ? deployRaw : null;
   const deploymentSourceRevisionClass: HeadClass = deploymentSourceRevision
@@ -268,14 +284,18 @@ export function sourcePayload(opts?: { deploymentSourceRevision?: string | null 
       ? "MATCH"
       : "DRIFT"
     : "UNAVAILABLE";
-  // A MODELED inspection pin is not a live GitHub HEAD. Without a live HEAD,
-  // deployed-vs-current source parity is UNAVAILABLE rather than falsely DRIFT.
-  const headMatch: HeadMatch = "UNAVAILABLE";
+  const head = opts?.githubHead;
+  const observation = head && classifySha(head.sha) && isoTime(head.observedAt) ? head : null;
+  const liveGitHubHead = observation?.sha ?? null;
+  const headMatch: HeadMatch = liveGitHubHead && deploymentSourceRevision
+    ? liveGitHubHead === deploymentSourceRevision ? "MATCH" : "DRIFT"
+    : "UNAVAILABLE";
   return {
     schema: "szl.frontier.source-identity/v1",
     ...SOURCE,
-    liveGitHubHead: null as string | null,
-    liveGitHubHeadClass: "UNAVAILABLE" as HeadClass,
+    liveGitHubHead,
+    liveGitHubHeadObservedAt: observation?.observedAt ?? null,
+    liveGitHubHeadClass: (observation ? "REACHABLE" : "UNAVAILABLE") as HeadClass,
     deploymentSourceRevision,
     deploymentSourceRevisionClass,
     deploymentSourceBound: deploymentSourceRevision !== null,
@@ -287,6 +307,25 @@ export function sourcePayload(opts?: { deploymentSourceRevision?: string | null 
     fileAuditComplete: false,
     runtimeVerified: false,
     checkedAt: new Date().toISOString(),
-    note: "reconciledHead is a MODELED inspection pin, not live HEAD. deploymentSourceRevision is source-bound when /deployment.json is present. Current deployed-vs-GitHub parity stays UNAVAILABLE until liveGitHubHead is independently observed. Identity is not qualification.",
+    note: "headMatch compares the deployment with GitHub main at the observation time. reconciledPinMatch compares it with the historical inspection pin. Neither authorizes promotion.",
   };
+}
+
+/** Recompute all labels before showing a server observation. Never trust a standalone MATCH. */
+export function checkedSourceSnapshot(value: unknown) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const doc = value as Record<string, unknown>;
+  if (!isoTime(doc.checkedAt)) return null;
+  const githubHead = classifySha(doc.liveGitHubHead) && isoTime(doc.liveGitHubHeadObservedAt)
+    ? { sha: doc.liveGitHubHead, observedAt: doc.liveGitHubHeadObservedAt }
+    : null;
+  const expected = sourcePayload({
+    deploymentSourceRevision: classifySha(doc.deploymentSourceRevision) ? doc.deploymentSourceRevision : null,
+    githubHead,
+  });
+  expected.checkedAt = doc.checkedAt;
+  for (const [key, field] of Object.entries(expected)) {
+    if (key !== "note" && doc[key] !== field) return null;
+  }
+  return expected;
 }
