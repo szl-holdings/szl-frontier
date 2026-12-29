@@ -7,7 +7,7 @@ import { STALE_AFTER_MS, executeRun, type EngineDeps } from "./engine.ts";
 import { RUN_SCHEMA, guarded, handleCancel, handleCreate, handleGet, handleList, type HttpDeps } from "./http.ts";
 
 const OP = { id: "u1", email: "Owner@Example.test" };
-const ALLOW = ["owner@example.test"];
+const ALLOW = [{ id: "u1", email: "owner@example.test" }];
 const TARGET = "szl-holdings/szl-frontier";
 
 function harness(user: HttpDeps["user"] = OP, allowlist = ALLOW) {
@@ -52,6 +52,21 @@ test("a signed-in non-operator gets 403 and nothing is created", async () => {
 test("an empty allow-list lets nobody in", async () => {
   const h = harness(OP, []);
   assert.equal((await handleCreate(h.deps, { task: "t" })).status, 403);
+});
+
+test("a matching email without its bound application account grants no run access", async () => {
+  const h = harness();
+  const id = (body(await handleCreate(h.deps, { task: "existing" })).run as Body).id as string;
+  const mismatch = { ...h.deps, user: { ...OP, id: "different-account" } };
+  for (const r of [
+    await handleCreate(mismatch, { task: "blocked" }), await handleList(mismatch),
+    await handleGet(mismatch, id), await handleCancel(mismatch, id),
+  ]) {
+    assert.equal(r.status, 403);
+    assert.equal(body(r).error, "NOT_OPERATOR");
+  }
+  assert.deepEqual(h.scheduled, [id]);
+  assert.equal((await h.store.getRun(id))?.state, "QUEUED");
 });
 
 test("an operator creates a run: 202, scheduled once, target defaulted", async () => {
@@ -101,14 +116,15 @@ test("list returns only the caller's runs, newest first, without steps or receip
   await handleCreate(h.deps, { task: "a" });
   h.advance(1000);
   await handleCreate(h.deps, { task: "b" });
-  const other = harness({ id: "u9", email: "owner@example.test" });
+  const other = { id: "u9", email: "another@example.test" };
+  const otherDeps: HttpDeps = { ...h.deps, user: other, allowlist: [...ALLOW, other] };
   const r = await handleList(h.deps);
   assert.equal(r.status, 200);
   const runs = body(r).runs as Body[];
   assert.deepEqual(runs.map((x) => x.task), ["b", "a"]);
   assert.equal("steps" in runs[0], false);
   assert.equal("receipts" in runs[0], false);
-  assert.deepEqual(body(await handleList(other.deps)).runs, []);
+  assert.deepEqual(body(await handleList(otherDeps)).runs, []);
 });
 
 test("get returns the run with steps, receipts and a chain check", async () => {
@@ -130,7 +146,8 @@ test("get returns the run with steps, receipts and a chain check", async () => {
 test("another operator's run reads as 404, for get and cancel", async () => {
   const h = harness();
   const id = (body(await handleCreate(h.deps, { task: "a" })).run as Body).id as string;
-  const intruder: HttpDeps = { ...h.deps, user: { id: "u2", email: "second@example.test" }, allowlist: ["second@example.test"] };
+  const second = { id: "u2", email: "second@example.test" };
+  const intruder: HttpDeps = { ...h.deps, user: second, allowlist: [second] };
   for (const r of [await handleGet(intruder, id), await handleCancel(intruder, id), await handleGet(h.deps, "missing")]) {
     assert.equal(r.status, 404);
     assert.equal(body(r).error, "NOT_FOUND");
