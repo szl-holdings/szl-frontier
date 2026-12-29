@@ -1,6 +1,20 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { MAX_PLAN_STEPS, parsePlan, parseVerdict } from "./parse.ts";
+import { MAX_PLAN_STEPS, PLAN_SYSTEM_PROMPT, REVIEW_SYSTEM_PROMPT, parsePlan, parseVerdict } from "./parse.ts";
+
+function exampleIn(prompt: string): string {
+  const examples = prompt.split("\n").filter((line) => line.trimStart().startsWith("{"));
+  assert.equal(examples.length, 1, "expected exactly one JSON example");
+  return examples[0];
+}
+
+test("the planner example passes the strict plan parser", () => {
+  assert.equal(parsePlan(exampleIn(PLAN_SYSTEM_PROMPT)).ok, true);
+});
+
+test("the reviewer example passes the strict verdict parser", () => {
+  assert.equal(parseVerdict(exampleIn(REVIEW_SYSTEM_PROMPT)).ok, true);
+});
 
 const step = (kind: string, instruction = "do the thing") => ({ kind, instruction });
 const plan = (steps: unknown[]) => JSON.stringify({ steps });

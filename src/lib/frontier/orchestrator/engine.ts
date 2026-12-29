@@ -214,7 +214,7 @@ export async function executeRun(deps: EngineDeps, runId: string): Promise<void>
       temperature: 0,
       messages: [
         { role: "system", content: PLAN_SYSTEM_PROMPT },
-        { role: "user", content: first.task },
+        { role: "user", content: JSON.stringify({ task: first.task }) },
       ],
     });
     const plan = parsePlan(planned.text);
