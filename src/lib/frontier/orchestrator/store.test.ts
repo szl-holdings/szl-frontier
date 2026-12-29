@@ -212,3 +212,32 @@ for (const [name, make] of backends) {
     assert.deepEqual((await store.getRun("a"))?.receipts,[link]);
   });
 }
+
+for (const [name, make] of backends) {
+  test(name + " expires only stale active rows and preserves newer heartbeats", async () => {
+    const s = await make();
+    const old = "2026-12-28T10:00:00.000Z";
+    const edge = "2026-12-28T10:15:00.000Z";
+    const late = "2026-12-28T10:15:00.001Z";
+    await s.createRun(run("a", "op1", old));
+    await s.createRun(run("b", "op1", old, "WORKING"));
+    await s.createRun(run("c", "op2", old));
+    await s.createRun(run("d", "op1", old, "PROPOSED"));
+    await s.expireStale("op1", edge);
+    assert.equal(await s.countActive("op1"), 2);
+    await s.updateRunIfActive("b", { updatedAt: edge });
+    await s.updateRunIfActive("b", { updatedAt: old });
+    await s.expireStale("op1", late, "c");
+    assert.equal(await s.countActive("op1"), 2);
+    await s.expireStale("op1", late);
+    assert.equal((await s.getRun("a"))?.failureCode, "INTERRUPTED");
+    assert.equal((await s.getRun("b"))?.updatedAt, edge);
+    assert.equal((await s.getRun("b"))?.state, "WORKING");
+    assert.equal((await s.getRun("c"))?.state, "QUEUED");
+    assert.equal((await s.getRun("d"))?.state, "PROPOSED");
+    assert.equal(await s.countActive("op1"), 1);
+    assert.equal(await s.claimRun("c", late), false);
+    assert.equal((await s.getRun("c"))?.failureCode, "INTERRUPTED");
+    assert.equal(await s.countActive("op2"), 0);
+  });
+}

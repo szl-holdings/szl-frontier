@@ -1,0 +1,100 @@
+// SPDX-License-Identifier: Apache-2.0
+// Browser transport is intercepted in this context only. No writes reach the preview.
+// The handlers, receipts and panel are real. Operator and provider replies are fixtures.
+import assert from "node:assert/strict";
+import { completeOllama, ollamaAdmission } from "../src/lib/ai/ollama-client.ts";
+import { executeRun } from "../src/lib/frontier/orchestrator/engine.ts";
+import { createMemoryStore } from "../src/lib/frontier/orchestrator/store.ts";
+import { handleCreate, handleGet, handleList, handleCancel } from "../src/lib/frontier/orchestrator/http.ts";
+
+export async function exerciseRuns({ page, origin, check, out }) {
+  const prefix = "/api/orchestrator/runs";
+  const anonymous = await page.request.get(origin + prefix, { maxRedirects: 0 });
+  assert.equal(anonymous.status(), 401);
+  assert.equal(anonymous.headers()["x-szl-production-authorization"], "false");
+  const user = { id: "ci-user", email: "operator@example.invalid" };
+  const env = { OLLAMA_BASE_URL: "http://127.0.0.1:11434", SZL_ORCHESTRATOR_ALLOW_CLOUD: "1" };
+  const proposal = "Propose a range check and test both endpoints.";
+  const replies = [
+    JSON.stringify({ steps: [{ kind: "code", instruction: "Propose a range check." }] }),
+    proposal,
+    JSON.stringify({ verdict: "AGREE", reasons: ["Both endpoints covered."] }),
+  ];
+  const models = [], ids = [], scheduled = [];
+  const engine = {
+    store: createMemoryStore(), now: Date.now, newId: () => crypto.randomUUID(),
+    admission: () => ollamaAdmission(env),
+    complete: (req, beforeAttempt) => completeOllama(req, {
+      env, beforeAttempt,
+      fetch: async (url, init) => {
+        assert.equal(url, env.OLLAMA_BASE_URL + "/api/chat");
+        const { model } = JSON.parse(init.body);
+        const content = replies[models.push(model) - 1];
+        return Response.json({ model, message: { role: "assistant", content }, done: true, done_reason: "stop" });
+      },
+    }),
+  };
+  const deps = { engine, user, allowlist: [user], schedule: id => scheduled.push(id) };
+  let detailStatus = 200;
+  await page.route(url => url.origin === origin &&
+    (url.pathname === prefix || url.pathname.startsWith(prefix + "/")), async route => {
+    const request = route.request();
+    const id = new URL(request.url()).pathname.slice(prefix.length + 1);
+    let result;
+    if (request.method() === "POST" && !id) {
+      const body = request.postDataJSON();
+      ids.push(body.requestId);
+      result = await handleCreate(deps, body);
+      if (ids.length === 1) {
+        assert.equal(result.status, 202);
+        await executeRun(engine, scheduled[0]);
+        // The server saved the proposal but the browser lost its response.
+        return route.abort("failed");
+      }
+      assert.equal(result.status, 200);
+    } else if (request.method() === "GET" && !id) {
+      result = await handleList(deps);
+    } else if (request.method() === "GET" && id) {
+      if (detailStatus === 503) return route.fulfill({ status: 503, json: {} });
+      result = await handleGet(detailStatus === 403 ? { ...deps, allowlist: [] } : deps, id);
+    } else if (request.method() === "DELETE" && id) {
+      result = await handleCancel(deps, id);
+    } else {
+      return route.abort();
+    }
+    return route.fulfill({ status: result.status, json: result.body });
+  });
+  await page.goto(origin + "/mesh", { waitUntil: "domcontentloaded" });
+  const byButton = name => page.getByRole("button", { name, exact: true });
+  const task = page.locator("#orchestrator-task");
+  await task.fill("Propose a range check.");
+  await byButton("Start run").click();
+  await page.getByText("The orchestrator could not be reached.", { exact: true }).waitFor();
+  await byButton("Start run").click();
+  await page.waitForFunction(() => document.querySelector("#orchestrator-task")?.value === "");
+  assert.equal(ids.length, 2);
+  assert.ok(ids[0] && ids[0] === ids[1]);
+  assert.equal(scheduled.length, 1);
+  assert.deepEqual(models, ["kimi-k3.1-pro:cloud", "kimi-k3.1-pro:cloud", "nemotron-3.5-super:cloud"]);
+  await page.getByText("Reviewed proposal · unexecuted", { exact: true }).waitFor();
+  await byButton("Show details").click();
+  const verified = page.getByText(/4 receipts .*Saved content matches the receipts/);
+  await verified.waitFor();
+  const output = page.getByText(proposal, { exact: true });
+  await output.waitFor();
+  await verified.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: out + "/runs-synthetic.png" });
+  check("proposal retry reuses the request ID and schedules just once", ids[0] === ids[1] && scheduled.length === 1);
+  detailStatus = 503;
+  await byButton("Refresh runs").click();
+  await page.getByText("The server reply was not recognised, so it was not shown.", { exact: true }).waitFor();
+  check("a failed detail read clears previous output and evidence", !await output.count() && !await verified.count());
+  detailStatus = 200;
+  await byButton("Refresh runs").click();
+  await verified.waitFor();
+  detailStatus = 403;
+  await byButton("Refresh runs").click();
+  await page.getByText(/Your account is not on the operator list/).waitFor();
+  check("operator access loss clears saved runs", !await task.count() && !await output.count() && !await verified.count());
+  assert.equal(models.length, 3);
+}

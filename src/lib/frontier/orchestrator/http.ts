@@ -5,11 +5,11 @@
  */
 import { isOperator, type OperatorBinding } from "../../auth/operators.ts";
 import { verifyChain } from "./receipt-chain.ts";
+import { reviewEvidence } from "./review-evidence.ts";
 import {
   ALLOWED_TARGETS,
   cancelRun,
   startRun,
-  withStaleCheck,
   type EngineDeps,
 } from "./engine.ts";
 import type { RunRecord, StepRecord } from "./store.ts";
@@ -42,16 +42,18 @@ function gate(deps: HttpDeps): { user: HttpUser } | HttpResult {
   return { user: deps.user };
 }
 
-function summary(run: RunRecord, nowMs: number, steps: StepRecord[]): Record<string, unknown> {
-  const view = withStaleCheck(run, nowMs);
+async function summary(view: RunRecord, steps: StepRecord[]) {
+  const evidence = await reviewEvidence(view, steps);
+  const mismatch = evidence === "MISMATCH";
   return {
     id: view.id,
-    task: view.task,
+    evidence,
+    task: mismatch ? "Saved result unavailable" : view.task,
     target: view.target,
-    state: view.state,
-    failureCode: view.failureCode,
-    verdict: view.verdict,
-    reviewReasons: view.reviewReasons,
+    state: mismatch ? "FAILED" : view.state,
+    failureCode: mismatch ? "EVIDENCE_MISMATCH" : view.failureCode,
+    verdict: mismatch ? null : view.verdict,
+    reviewReasons: mismatch ? [] : view.reviewReasons,
     createdAt: view.createdAt,
     updatedAt: view.updatedAt,
     callsUsed: view.lease.callsUsed,
@@ -63,9 +65,12 @@ function summary(run: RunRecord, nowMs: number, steps: StepRecord[]): Record<str
 
 async function detail(deps: HttpDeps, run: RunRecord): Promise<Record<string, unknown>> {
   const steps = await deps.engine.store.getSteps(run.id);
+  // Reviewed rows are immutable. An active row may have advanced between
+  // reads, so only the reviewed snapshot can earn a content match.
+  const info = await summary(run, steps);
   return {
-    ...summary(run, deps.engine.now(), steps),
-    steps: steps.map((step) => ({
+    ...info,
+    steps: info.evidence === "MISMATCH" ? [] : steps.map((step) => ({
       index: step.index,
       kind: step.kind,
       instruction: step.instruction,
@@ -73,8 +78,8 @@ async function detail(deps: HttpDeps, run: RunRecord): Promise<Record<string, un
       output: step.output,
       executed: false,
     })),
-    receipts: run.receipts,
-    chain: await verifyChain(run.receipts),
+    receipts: info.evidence === "MISMATCH" ? [] : run.receipts,
+    chain: info.evidence === "MISMATCH" ? { ok: false } : await verifyChain(run.receipts),
   };
 }
 
@@ -106,18 +111,20 @@ export async function handleCreate(deps: HttpDeps, body: unknown): Promise<HttpR
 export async function handleList(deps: HttpDeps): Promise<HttpResult> {
   const who = gate(deps);
   if ("status" in who) return who;
+  await deps.engine.store.expireStale(who.user.id, new Date(deps.engine.now()).toISOString());
   const runs = await deps.engine.store.listRuns(who.user.id, LIST_LIMIT);
-  const nowMs = deps.engine.now();
-  const steps = await Promise.all(runs.map((run) => deps.engine.store.getSteps(run.id)));
+  const summaries = await Promise.all(runs.map(async (run) =>
+    summary(run, await deps.engine.store.getSteps(run.id))));
   return {
     status: 200,
-    body: envelope({ canStart: deps.engine.admission() === null, runs: runs.map((run, i) => summary(run, nowMs, steps[i])) }),
+    body: envelope({ canStart: deps.engine.admission() === null, runs: summaries }),
   };
 }
 
 export async function handleGet(deps: HttpDeps, runId: string): Promise<HttpResult> {
   const who = gate(deps);
   if ("status" in who) return who;
+  await deps.engine.store.expireStale(who.user.id, new Date(deps.engine.now()).toISOString(), runId);
   const run = await deps.engine.store.getRun(runId);
   // Another operator's run is indistinguishable from a missing one.
   if (!run || run.operatorId !== who.user.id) return refuse(404, "NOT_FOUND");

@@ -11,6 +11,7 @@ import type { ChainLink } from "./receipt-chain.ts";
 import type { Verdict } from "./parse.ts";
 import {
   TERMINAL_STATES,
+  staleCutoff,
   type RunPatch,
   type RunRecord,
   type RunState,
@@ -165,7 +166,9 @@ export function createSqlStore(rawSql: () => Promise<SqlLike>): RunStore {
       params.push(encode(patch[key]));
       const cast =
         column === "review_reasons" || column === "lease" || column === "receipts" ? "::jsonb" : "";
-      sets.push(`${column} = $${params.length}${cast}`);
+      sets.push(activeOnly && column === "updated_at"
+        ? `updated_at = greatest(updated_at, $${params.length}::timestamptz)`
+        : `${column} = $${params.length}${cast}`);
     }
     let guard = "";
     if (activeOnly) {
@@ -195,13 +198,28 @@ export function createSqlStore(rawSql: () => Promise<SqlLike>): RunStore {
       }
       return false;
     },
+    async expireStale(operatorId, at, onlyId) {
+      const sql = await getSql();
+      // Recheck freshness on the write so a newer heartbeat wins.
+      await sql.query(
+        `update orchestrator_runs
+         set state='FAILED', failure_code='INTERRUPTED', updated_at=$2::timestamptz
+         where operator_id=$1 and state in ('QUEUED','PLANNING','WORKING','REVIEWING')
+           and updated_at < $3::timestamptz and ($4::text is null or id=$4::text)`,
+        [operatorId, at, staleCutoff(at), onlyId ?? null],
+      );
+    },
     async claimRun(id, updatedAt) {
       const sql = await getSql();
-      const rows = await sql.query(
-        "update orchestrator_runs set state = 'PLANNING', updated_at = $2 where id = $1 and state = 'QUEUED' returning id",
-        [id, updatedAt],
+      const rows = await sql.query<{ state: string }>(
+        `update orchestrator_runs
+         set state=case when updated_at < $3::timestamptz then 'FAILED' else 'PLANNING' end,
+             failure_code=case when updated_at < $3::timestamptz then 'INTERRUPTED' else null end,
+             updated_at=greatest(updated_at, $2::timestamptz)
+         where id=$1 and state='QUEUED' returning state`,
+        [id, updatedAt, staleCutoff(updatedAt)],
       );
-      return rows.length === 1;
+      return rows[0]?.state === "PLANNING";
     },
     async getRun(id) {
       const sql = await getSql();
@@ -281,7 +299,7 @@ export function createSqlStore(rawSql: () => Promise<SqlLike>): RunStore {
            where run_id in (select id from owner) and idx=$2 and state='PENDING'
            returning run_id
          )
-         update orchestrator_runs set receipts=$5::jsonb, updated_at=$6
+         update orchestrator_runs set receipts=$5::jsonb, updated_at=greatest(updated_at, $6::timestamptz)
          where id in (select run_id from saved) returning id`,
         [runId, step.index, step.state, step.output, JSON.stringify(receipts), updatedAt],
       );

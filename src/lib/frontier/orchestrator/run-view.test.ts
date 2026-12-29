@@ -11,6 +11,18 @@ test("only responses that carry the non-authorizing envelope are accepted", () =
   }
 });
 
+test("invalid list or detail shapes cannot reach the Runs panel", () => {
+  for (const bad of [
+    { runs: {} }, { runs: [null] }, { run: { id: "missing-fields" } },
+    { canStart: "true" }, { error: {} }, { runs: [{ executed: true }] },
+  ]) assert.equal(readRunEnvelope(envelope(bad)), null);
+});
+
+test("reviewer abstention is distinct from a negative verdict", () => {
+  assert.equal(stateBadge("DISPUTED", null, 0, "ABSTAIN").label, "Reviewer abstained");
+  assert.equal(stateBadge("DISPUTED", null, 0, "DISAGREE").label, "Disputed by reviewer");
+});
+
 test("each refusal has its own plain message", () => {
   assert.match(refusalMessage(401, "UNAUTHENTICATED"), /Sign in/);
   assert.match(refusalMessage(403, "NOT_OPERATOR"), /not on the operator list/);

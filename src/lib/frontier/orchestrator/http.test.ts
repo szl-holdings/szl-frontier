@@ -172,6 +172,7 @@ test("a stale non-terminal run reads as FAILED / INTERRUPTED in get and list", a
   h.advance(STALE_AFTER_MS + 1);
   const run = body(await handleGet(h.deps, id)).run as Body;
   assert.deepEqual([run.state, run.failureCode], ["FAILED", "INTERRUPTED"]);
+  assert.equal(await h.store.countActive(OP.id), 0);
   const listed = (body(await handleList(h.deps)).runs as Body[])[0];
   assert.deepEqual([listed.state, listed.failureCode], ["FAILED", "INTERRUPTED"]);
 });
@@ -278,6 +279,64 @@ test("a retried code request keeps one reviewed proposal from the chat client to
   assert.equal(run.executed, false);
   assert.equal(run.steps[0].executed, false);
   assert.equal(run.chain.ok, true);
+  assert.equal(run.evidence, "MATCH");
   assert.equal(run.receipts.length, 4);
   assert.equal(JSON.stringify(run.receipts).includes(proposal), false);
+
+  const saved = (await h.store.getRun(id))!;
+  const originalSteps = await h.store.getSteps(id);
+  const { reviewEvidence } = await import("./review-evidence.ts");
+  for (const altered of [
+    { ...saved, task: "different task" },
+    { ...saved, id: "other" },
+    { ...saved, reviewReasons: ["other"] },
+    { ...saved, verdict: "DISAGREE" as const },
+    { ...saved, state: "COMPLETE" as const },
+    { ...saved, lease: { ...saved.lease, callsUsed: 1 } },
+    { ...saved, receipts: saved.receipts.slice(0, -1) },
+    { ...saved, receipts: [] },
+  ]) assert.equal(await reviewEvidence(altered, originalSteps), "MISMATCH");
+  for (const changes of [
+    { output: "new output" }, { instruction: "new instruction" }, { index: 1 }, { runId: "other" },
+  ]) assert.equal(await reviewEvidence(saved, [{ ...originalSteps[0], ...changes }]), "MISMATCH");
+
+  const { PGlite } = await import("@electric-sql/pglite");
+  const { createSqlStore } = await import("./sql-store.ts");
+  const pg = new PGlite();
+  try {
+    await pg.waitReady;
+    const reopen = () => createSqlStore(async () => ({
+      query: async <T>(text: string, params: unknown[]) => (await pg.query<T>(text, params)).rows,
+    }));
+    const store = reopen();
+    await store.createRun({ ...saved, state: "WORKING" });
+    await store.putSteps(id, originalSteps);
+    await store.updateRun(id, { state: "PROPOSED" });
+    const reader = { ...h.deps, engine: { ...h.engine, store: reopen() } };
+    const read = async () => readRunEnvelope((await handleGet(reader, id)).body)?.run;
+    assert.equal((await read())?.evidence, "MATCH");
+    await pg.query("update orchestrator_steps set output = $1 where run_id = $2", ["changed", id]);
+    const hidden = await read();
+    assert.equal(hidden?.evidence, "MISMATCH");
+    assert.equal(hidden?.state, "FAILED");
+    assert.deepEqual(hidden?.steps, []);
+    assert.equal(hidden?.verdict, null);
+    assert.equal(hidden?.chain.ok, false);
+    const list = readRunEnvelope((await handleList(reader)).body);
+    assert.equal(list?.runs?.[0].failureCode, "EVIDENCE_MISMATCH");
+    assert.equal(models.length, 3);
+  } finally {
+    await pg.close();
+  }
+});
+
+test("listing recovers abandoned slots even with model work disabled", async () => {
+  const h = harness();
+  await handleCreate(h.deps, { task: "review" });
+  h.advance(STALE_AFTER_MS + 1);
+  h.engine.admission = () => "CLOUD_DISABLED";
+  const list = await handleList(h.deps);
+  assert.equal(list.status, 200);
+  assert.equal(await h.store.countActive(OP.id), 0);
+  assert.equal((await h.store.getRun(h.scheduled[0]))?.failureCode, "INTERRUPTED");
 });

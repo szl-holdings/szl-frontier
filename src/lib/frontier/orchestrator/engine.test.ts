@@ -436,3 +436,27 @@ test("a lost write acknowledgement preserves proposal evidence", async () => {
   ]);
   assert.deepEqual(await verifyChain(run.receipts), { ok: true });
 });
+
+test("a stale slot is recovered even behind 51 newer terminal rows", async () => {
+  const h = harness([]);
+  const id = await started(h);
+  const old = (await h.store.getRun(id))!;
+  const createdAt = new Date(h.deps.now() + 1).toISOString();
+  for (let i = 0; i < 51; i++) {
+    await h.store.createRun({ ...old, id: "done-" + i, state: "COMPLETE", createdAt, updatedAt: createdAt });
+  }
+  h.advance(STALE_AFTER_MS + 1);
+  await started(h);
+  await started(h);
+  assert.equal((await h.store.getRun(id))?.failureCode, "INTERRUPTED");
+  assert.equal(await h.store.countActive("op1"), 2);
+});
+
+test("a delayed provider reply cannot revive an expired run", async () => {
+  const h = harness([() => { h.advance(STALE_AFTER_MS + 1); return PLAN; }]);
+  const id = await started(h);
+  await executeRun(h.deps, id);
+  assert.equal((await h.store.getRun(id))?.failureCode, "INTERRUPTED");
+  assert.deepEqual(await h.store.getSteps(id), []);
+  assert.equal(h.calls.length, 1);
+});

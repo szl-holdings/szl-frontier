@@ -3,6 +3,7 @@
 export const RUN_SCHEMA = "szl.frontier.orchestrator-run/v1";
 
 export type RunSummary = {
+  evidence: "MATCH" | "MISMATCH" | "UNREVIEWED";
   executed: false;
   id: string;
   task: string;
@@ -38,7 +39,37 @@ export function readRunEnvelope(input: unknown): RunEnvelope | null {
   const data = input as Record<string, unknown>;
   if (data.schema !== RUN_SCHEMA) return null;
   if (data.productionAuthorization !== false || data.authority !== "NONE") return null;
+  if (data.error !== undefined && typeof data.error !== "string") return null;
+  if (data.canStart !== undefined && typeof data.canStart !== "boolean") return null;
+  if (data.runs !== undefined && (!Array.isArray(data.runs) || !data.runs.every(validSummary))) return null;
+  if (data.run !== undefined && !validDetail(data.run)) return null;
   return data as RunEnvelope;
+}
+
+function validSummary(value: unknown): value is RunSummary {
+  const row = value as RunSummary | undefined;
+  if (!row || row.executed !== false || typeof row.id !== "string" || !row.id ||
+      typeof row.task !== "string" || typeof row.state !== "string" ||
+      !["MATCH", "MISMATCH", "UNREVIEWED"].includes(row.evidence) ||
+      typeof row.createdAt !== "string" || !Number.isFinite(Date.parse(row.createdAt)) ||
+      !Number.isInteger(row.callsUsed) || !Number.isInteger(row.maxCalls) ||
+      !Array.isArray(row.reviewReasons) || !row.reviewReasons.every(r => typeof r === "string") ||
+      !(row.failureCode === null || typeof row.failureCode === "string") ||
+      !(row.verdict === null || ["AGREE", "DISAGREE", "ABSTAIN"].includes(row.verdict))) return false;
+  if (row.evidence === "MISMATCH") return row.state === "FAILED" && row.failureCode === "EVIDENCE_MISMATCH";
+  return ["COMPLETE", "PROPOSED", "DISPUTED"].includes(row.state) === (row.evidence === "MATCH");
+}
+
+function validDetail(value: unknown): value is RunDetail {
+  if (!validSummary(value)) return false;
+  const row = value as RunDetail;
+  return Array.isArray(row.steps) && row.steps.every((s, index) => s?.executed === false &&
+    s.index === index && ["code", "analysis"].includes(s.kind) && typeof s.state === "string" &&
+    typeof s.instruction === "string" && (s.output === null || typeof s.output === "string")) &&
+    Array.isArray(row.receipts) && typeof row.chain?.ok === "boolean" &&
+    (row.evidence !== "MATCH" || (row.chain.ok && row.steps.length > 0 &&
+      row.receipts.length === row.steps.length + 3)) &&
+    (row.evidence !== "MISMATCH" || (!row.chain.ok && !row.steps.length));
 }
 
 const REFUSALS: Record<string, string> = {
@@ -62,6 +93,7 @@ export function refusalMessage(status: number, code: string | null | undefined):
 }
 
 const FAILURES: Record<string, string> = {
+  EVIDENCE_MISMATCH: "saved content does not match its receipts",
   INTERRUPTED: "interrupted, the run stopped responding",
   MODEL_DISABLED: "model requests are disabled",
   MODEL_CLOUD_DISABLED: "cloud requests are disabled",
@@ -90,6 +122,7 @@ export function stateBadge(
   state: string,
   failureCode: string | null,
   deferredSteps = 0,
+  verdict: string | null = null,
 ): { label: string; tone: BadgeTone } {
   switch (state) {
     case "PROPOSED":
@@ -100,7 +133,9 @@ export function stateBadge(
         ? { label: "Reviewed: code steps not executed", tone: "pending" }
         : { label: "Complete", tone: "allow" };
     case "DISPUTED":
-      return { label: "Disputed by reviewer", tone: "deny" };
+      return verdict === "ABSTAIN"
+        ? { label: "Reviewer abstained", tone: "pending" }
+        : { label: "Disputed by reviewer", tone: "deny" };
     case "CANCELLED":
       return { label: "Cancelled", tone: "default" };
     case "FAILED":
