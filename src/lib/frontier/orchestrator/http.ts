@@ -4,8 +4,7 @@
  * src/routes/api/orchestrator/ only resolve the session and call these.
  */
 import { isOperator, type OperatorBinding } from "../../auth/operators.ts";
-import { verifyChain } from "./receipt-chain.ts";
-import { reviewEvidence } from "./review-evidence.ts";
+import { reviewEvidence, verifyChain, type ReviewEvidence } from "./receipt-chain.ts";
 import {
   ALLOWED_TARGETS,
   cancelRun,
@@ -42,18 +41,17 @@ function gate(deps: HttpDeps): { user: HttpUser } | HttpResult {
   return { user: deps.user };
 }
 
-async function summary(view: RunRecord, steps: StepRecord[]) {
-  const evidence = await reviewEvidence(view, steps);
-  const mismatch = evidence === "MISMATCH";
+function summary(view: RunRecord, steps: StepRecord[], evidence: ReviewEvidence): Record<string, unknown> {
   return {
     id: view.id,
-    evidence,
-    task: mismatch ? "Saved result unavailable" : view.task,
+    task: view.task,
     target: view.target,
-    state: mismatch ? "FAILED" : view.state,
-    failureCode: mismatch ? "EVIDENCE_MISMATCH" : view.failureCode,
-    verdict: mismatch ? null : view.verdict,
-    reviewReasons: mismatch ? [] : view.reviewReasons,
+    state: view.state,
+    failureCode: view.failureCode,
+    evidence,
+    latestReceipt: evidence === "MISMATCH" ? null : view.receipts.at(-1)?.digestSha256 ?? null,
+    verdict: evidence === "MISMATCH" ? null : view.verdict,
+    reviewReasons: evidence === "MISMATCH" ? [] : view.reviewReasons,
     createdAt: view.createdAt,
     updatedAt: view.updatedAt,
     callsUsed: view.lease.callsUsed,
@@ -65,21 +63,20 @@ async function summary(view: RunRecord, steps: StepRecord[]) {
 
 async function detail(deps: HttpDeps, run: RunRecord): Promise<Record<string, unknown>> {
   const steps = await deps.engine.store.getSteps(run.id);
-  // Reviewed rows are immutable. An active row may have advanced between
-  // reads, so only the reviewed snapshot can earn a content match.
-  const info = await summary(run, steps);
+  const chain = await verifyChain(run.receipts);
+  const evidence = await reviewEvidence(run, steps, chain);
   return {
-    ...info,
-    steps: info.evidence === "MISMATCH" ? [] : steps.map((step) => ({
+    ...summary(run, steps, evidence),
+    steps: steps.map((step) => ({
       index: step.index,
       kind: step.kind,
       instruction: step.instruction,
       state: step.state,
-      output: step.output,
+      output: evidence === "MISMATCH" ? null : step.output,
       executed: false,
     })),
-    receipts: info.evidence === "MISMATCH" ? [] : run.receipts,
-    chain: info.evidence === "MISMATCH" ? { ok: false } : await verifyChain(run.receipts),
+    receipts: chain.ok && evidence !== "MISMATCH" ? run.receipts : [],
+    chain,
   };
 }
 
@@ -113,8 +110,11 @@ export async function handleList(deps: HttpDeps): Promise<HttpResult> {
   if ("status" in who) return who;
   await deps.engine.store.expireStale(who.user.id, new Date(deps.engine.now()).toISOString());
   const runs = await deps.engine.store.listRuns(who.user.id, LIST_LIMIT);
-  const summaries = await Promise.all(runs.map(async (run) =>
-    summary(run, await deps.engine.store.getSteps(run.id))));
+  const summaries = await Promise.all(runs.map(async (run) => {
+    const steps = await deps.engine.store.getSteps(run.id);
+    const evidence = await reviewEvidence(run, steps, await verifyChain(run.receipts));
+    return summary(run, steps, evidence);
+  }));
   return {
     status: 200,
     body: envelope({ canStart: deps.engine.admission() === null, runs: summaries }),

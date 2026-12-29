@@ -78,7 +78,7 @@ export async function exerciseRuns({ page, origin, check, out }) {
   assert.deepEqual(models, ["kimi-k3.1-pro:cloud", "kimi-k3.1-pro:cloud", "nemotron-3.5-super:cloud"]);
   await page.getByText("Reviewed proposal · unexecuted", { exact: true }).waitFor();
   await byButton("Show details").click();
-  const verified = page.getByText(/4 receipts .*Saved content matches the receipts/);
+  const verified = page.getByText(/4 receipts .*Recorded review matches the task and outputs/);
   await verified.waitFor();
   const output = page.getByText(proposal, { exact: true });
   await output.waitFor();
@@ -87,7 +87,7 @@ export async function exerciseRuns({ page, origin, check, out }) {
   check("proposal retry reuses the request ID and schedules just once", ids[0] === ids[1] && scheduled.length === 1);
   detailStatus = 503;
   await byButton("Refresh runs").click();
-  await page.getByText("The server reply was not recognised, so it was not shown.", { exact: true }).waitFor();
+  await page.getByText(/The server reply was not recognised/).waitFor();
   check("a failed detail read clears previous output and evidence", !await output.count() && !await verified.count());
   detailStatus = 200;
   await byButton("Refresh runs").click();

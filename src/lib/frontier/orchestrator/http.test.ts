@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { completeOllama, ollamaAdmission, type OllamaResult } from "../../ai/ollama-client.ts";
-import { readRunEnvelope, stateBadge } from "./run-view.ts";
+import { evidenceLabel, readRunEnvelope, reviewBadge, stateBadge } from "./run-view.ts";
 import { createMemoryStore } from "./store.ts";
 import { STALE_AFTER_MS, executeRun, type EngineDeps } from "./engine.ts";
 import { RUN_SCHEMA, guarded, handleCancel, handleCreate, handleGet, handleList, type HttpDeps } from "./http.ts";
@@ -172,8 +172,8 @@ test("a stale non-terminal run reads as FAILED / INTERRUPTED in get and list", a
   h.advance(STALE_AFTER_MS + 1);
   const run = body(await handleGet(h.deps, id)).run as Body;
   assert.deepEqual([run.state, run.failureCode], ["FAILED", "INTERRUPTED"]);
-  assert.equal(await h.store.countActive(OP.id), 0);
   const listed = (body(await handleList(h.deps)).runs as Body[])[0];
+  assert.equal(await h.store.countActive(OP.id), 0);
   assert.deepEqual([listed.state, listed.failureCode], ["FAILED", "INTERRUPTED"]);
 });
 
@@ -279,27 +279,127 @@ test("a retried code request keeps one reviewed proposal from the chat client to
   assert.equal(run.executed, false);
   assert.equal(run.steps[0].executed, false);
   assert.equal(run.chain.ok, true);
-  assert.equal(run.evidence, "MATCH");
+  assert.equal(run.evidence, "MATCHED");
+  assert.match(evidenceLabel(run), /Unsigned/);
   assert.equal(run.receipts.length, 4);
   assert.equal(JSON.stringify(run.receipts).includes(proposal), false);
+});
 
-  const saved = (await h.store.getRun(id))!;
-  const originalSteps = await h.store.getSteps(id);
-  const { reviewEvidence } = await import("./review-evidence.ts");
-  for (const altered of [
-    { ...saved, task: "different task" },
-    { ...saved, id: "other" },
-    { ...saved, reviewReasons: ["other"] },
-    { ...saved, verdict: "DISAGREE" as const },
-    { ...saved, state: "COMPLETE" as const },
-    { ...saved, lease: { ...saved.lease, callsUsed: 1 } },
-    { ...saved, receipts: saved.receipts.slice(0, -1) },
-    { ...saved, receipts: [] },
-  ]) assert.equal(await reviewEvidence(altered, originalSteps), "MISMATCH");
-  for (const changes of [
-    { output: "new output" }, { instruction: "new instruction" }, { index: 1 }, { runId: "other" },
-  ]) assert.equal(await reviewEvidence(saved, [{ ...originalSteps[0], ...changes }]), "MISMATCH");
+async function reviewed(verdict = "AGREE") {
+  const h = harness();
+  const texts = [
+    JSON.stringify({ steps: [{ kind: "code", instruction: "Draft one test" }] }),
+    "assert.equal(1, 1)",
+    JSON.stringify({ verdict, reasons: ["Synthetic review"] }),
+  ];
+  const env = { OLLAMA_BASE_URL: "http://127.0.0.1:11434", SZL_ORCHESTRATOR_ALLOW_CLOUD: "1" };
+  h.engine.complete = (req, beforeAttempt) => completeOllama(req, {
+    env, beforeAttempt,
+    fetch: async (_url, init) => Response.json({
+      model: JSON.parse(String(init?.body)).model,
+      message: { role: "assistant", content: texts.shift() }, done: true, done_reason: "stop",
+    }),
+  });
+  await handleCreate(h.deps, { task: "Draft a test" });
+  const [id] = h.scheduled;
+  await executeRun(h.engine, id);
+  const run = await h.store.getRun(id);
+  assert.ok(run);
+  const steps = await h.store.getSteps(id);
+  return { h, id, run, steps };
+}
 
+test("a changed result is withheld even with the original intact chain", async () => {
+  const { h, id, steps } = await reviewed();
+  h.store.getSteps = async () => [{ ...steps[0], output: "unreviewed change" }];
+  const reply = await handleGet(h.deps, id);
+  const detail = readRunEnvelope(reply.body)?.run;
+  assert.ok(detail);
+  assert.equal(detail.chain.ok, true);
+  assert.equal(detail.evidence, "MISMATCH");
+  assert.equal(detail.steps[0].output, null);
+  assert.equal(detail.verdict, null);
+  assert.deepEqual(detail.reviewReasons, []);
+  assert.doesNotMatch(JSON.stringify(reply.body), /unreviewed change/);
+  assert.match(evidenceLabel(detail), /mismatch/);
+  const listed = readRunEnvelope((await handleList(h.deps)).body)?.runs?.[0];
+  assert.ok(listed);
+  assert.equal(listed.evidence, "MISMATCH");
+  assert.equal(reviewBadge(listed).tone, "deny");
+  assert.equal(listed.verdict, null);
+});
+
+test("an empty or truncated receipt list cannot confirm a terminal result", async () => {
+  const { h, id, run } = await reviewed();
+  for (const count of [0, 1, 2, 3]) {
+    await h.store.updateRun(id, { receipts: run.receipts.slice(0, count) });
+    const detail = readRunEnvelope((await handleGet(h.deps, id)).body)?.run;
+    assert.equal(detail?.evidence, "MISMATCH");
+    assert.equal(detail?.steps[0].output, null);
+  }
+});
+
+test("abstention remains distinct from disagreement", async () => {
+  for (const verdict of ["ABSTAIN", "DISAGREE"]) {
+    const { h, id } = await reviewed(verdict);
+    const detail = readRunEnvelope((await handleGet(h.deps, id)).body)?.run;
+    assert.ok(detail);
+    assert.equal(detail.evidence, "MATCHED");
+    assert.equal(reviewBadge(detail).tone, verdict === "ABSTAIN" ? "pending" : "deny");
+  }
+});
+
+test("an operator can see a queued run without implying a review", async () => {
+  const h = harness();
+  const detail = readRunEnvelope((await handleCreate(h.deps, {task:"test"})).body)?.run;
+  assert.ok(detail);
+  assert.equal(detail.evidence, "INCOMPLETE");
+  assert.equal(evidenceLabel(detail), "No receipts yet.");
+});
+
+test("changes to the review, call count or requested task invalidate the displayed result", async () => {
+  const { h, id, run, steps } = await reviewed();
+  const mismatches = [
+    { task: "other" }, { target: "other" }, { state: "COMPLETE" as const },
+    { verdict: "DISAGREE" as const }, { reviewReasons: ["edited"] },
+    { lease: { ...run.lease, callsUsed: 4 } },
+    { receipts: [...run.receipts, run.receipts[3]] },
+    { receipts: run.receipts.map((r, i) => i === 1 ? {...r, kind: "orchestrator-analysis" as const} : r) },
+  ];
+  for (const change of mismatches) {
+    h.store.getRun = async () => ({...run, ...change});
+    assert.equal(readRunEnvelope((await handleGet(h.deps, id)).body)?.run?.evidence, "MISMATCH");
+  }
+  h.store.getRun = async () => run;
+  for (const change of [{runId:"other"}, {index:2}, {instruction:"other"}, {state:"DONE" as const}]) {
+    h.store.getSteps = async () => [{...steps[0], ...change}];
+    assert.equal(readRunEnvelope((await handleGet(h.deps, id)).body)?.run?.evidence, "MISMATCH");
+  }
+});
+
+test("relabeling a reviewed proposal cannot reveal results as an interrupted run", async () => {
+  const { h, id, run } = await reviewed();
+  for (const state of ["FAILED", "CANCELLED", "WORKING"] as const) {
+    for (const fields of [{}, { verdict: null, reviewReasons: [] }]) {
+      h.store.getRun = async () => ({ ...run, state, ...fields });
+      const row = readRunEnvelope((await handleGet(h.deps, id)).body)?.run;
+      assert.equal(row?.evidence, "MISMATCH");
+      assert.equal(row?.steps[0].output, null);
+      assert.equal(row?.verdict, null);
+    }
+  }
+});
+
+test("a malformed link affects only the corresponding summary", async () => {
+  const { h, run } = await reviewed();
+  const other = { ...run, id: "malformed", receipts: [null] as unknown as typeof run.receipts };
+  h.store.listRuns = async () => [other, run];
+  const rows = readRunEnvelope((await handleList(h.deps)).body)?.runs;
+  assert.deepEqual(rows?.map(row => row.evidence), ["MISMATCH", "MATCHED"]);
+});
+
+test("a reopened SQL store hides changed output even with an intact receipt chain", async () => {
+  const { h, id, run: saved, steps: originalSteps } = await reviewed();
   const { PGlite } = await import("@electric-sql/pglite");
   const { createSqlStore } = await import("./sql-store.ts");
   const pg = new PGlite();
@@ -314,17 +414,16 @@ test("a retried code request keeps one reviewed proposal from the chat client to
     await store.updateRun(id, { state: "PROPOSED" });
     const reader = { ...h.deps, engine: { ...h.engine, store: reopen() } };
     const read = async () => readRunEnvelope((await handleGet(reader, id)).body)?.run;
-    assert.equal((await read())?.evidence, "MATCH");
+    assert.equal((await read())?.evidence, "MATCHED");
     await pg.query("update orchestrator_steps set output = $1 where run_id = $2", ["changed", id]);
     const hidden = await read();
     assert.equal(hidden?.evidence, "MISMATCH");
-    assert.equal(hidden?.state, "FAILED");
-    assert.deepEqual(hidden?.steps, []);
+    assert.equal(hidden?.steps[0].output, null);
+    assert.deepEqual(hidden?.receipts, []);
     assert.equal(hidden?.verdict, null);
-    assert.equal(hidden?.chain.ok, false);
+    assert.equal(hidden?.chain.ok, true);
     const list = readRunEnvelope((await handleList(reader)).body);
-    assert.equal(list?.runs?.[0].failureCode, "EVIDENCE_MISMATCH");
-    assert.equal(models.length, 3);
+    assert.equal(list?.runs?.[0].evidence, "MISMATCH");
   } finally {
     await pg.close();
   }

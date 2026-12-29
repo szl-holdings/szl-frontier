@@ -12,3 +12,13 @@ The server checks the application account ID and email returned by its session r
 Removing an address or its binding revokes access on subsequent requests after the deployment reads the new configuration. Running work is separate. Cancel outstanding work before revocation if necessary. An identity provider that incorrectly links two people to the same application account must be corrected independently.
 
 This gate grants no deployment or release authority. Model admission and the call budget remain separate.
+
+## Reading proposal evidence
+
+The Runs API compares a closed review against its stored task, target repository, ordered plan, step text, model roles, reviewer reasons, outcome and attempt count. The list and detail return the same `evidence` field. A match confirms internal consistency only. A caller needs independent evidence for provider execution, deployment or production use.
+
+- `MATCHED` means the stored review and all required unsigned receipts agree. A proposal is still unexecuted. A reviewer can abstain.
+- `INCOMPLETE` includes active, interrupted, cancelled and failed runs. Historical plans without a recorded target cannot confirm the full result. Preserve them as history.
+- `MISMATCH` withholds outputs and the review. Check the recorded run and step data before submitting another request. These checks never schedule a model call.
+
+The sender and verifier use the same request serialization. For each stage the server checks the recorded request hash against the reconstructed input, including the exact transcript reviewed by Nemotron. A worker result must also match the recorded response hash. Planner and reviewer replies are parsed into structured fields. Their original response text is not retained, so this check cannot independently reconstruct those two raw responses. Receipts remain unsigned and give no authority to run a proposal.

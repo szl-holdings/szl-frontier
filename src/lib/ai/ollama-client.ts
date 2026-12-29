@@ -152,7 +152,7 @@ export async function completeOllama(
   const hosted = base === OLLAMA_DEFAULT_BASE_URL;
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   if (hosted) headers.Authorization = `Bearer ${apiKey}`;
-  const wireModel = hosted || req.model.endsWith(":cloud") ? req.model : req.model + ":cloud";
+  const wireModel = ollamaWireModel(req, hosted);
   const policy = OLLAMA_POLICY;
   const fetchImpl = deps.fetch ?? globalThis.fetch;
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
@@ -160,13 +160,7 @@ export async function completeOllama(
   const random = deps.random ?? Math.random;
 
   // The exact bytes sent are the bytes hashed into the receipt.
-  const requestText = stableCanonical({
-    model: wireModel,
-    messages: req.messages,
-    stream: false,
-    ...(req.think === false ? { think: false } : {}),
-    options: { temperature: req.temperature, num_predict: req.maxTokens },
-  });
+  const requestText = ollamaRequestText(req, hosted);
   const requestSha256 = await sha256Hex(requestText);
   const started = now();
   const deadline = started + policy.totalDeadlineMs;
@@ -285,4 +279,19 @@ export async function completeOllama(
     await sleep(delay);
   }
   return fail("RETRIES_EXHAUSTED", "AI provider unavailable", policy.maxAttempts);
+}
+
+function ollamaWireModel(req: OllamaRequest, hosted: boolean): string {
+  return hosted || req.model.endsWith(":cloud") ? req.model : req.model + ":cloud";
+}
+
+/** Shared by the sender and read-only reconciliation of the recorded request. */
+export function ollamaRequestText(req: OllamaRequest, hosted: boolean): string {
+  return stableCanonical({
+    model: ollamaWireModel(req, hosted),
+    messages: req.messages,
+    stream: false,
+    ...(req.think === false ? { think: false } : {}),
+    options: { temperature: req.temperature, num_predict: req.maxTokens },
+  });
 }

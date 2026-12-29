@@ -1,9 +1,12 @@
 /** Display rules for the orchestrator Runs panel. Pure, so they are tested without a browser. */
 
+import type { ReviewEvidence } from "./receipt-chain.ts";
+
 export const RUN_SCHEMA = "szl.frontier.orchestrator-run/v1";
 
 export type RunSummary = {
-  evidence: "MATCH" | "MISMATCH" | "UNREVIEWED";
+  evidence?: ReviewEvidence;
+  latestReceipt?: string | null;
   executed: false;
   id: string;
   task: string;
@@ -49,15 +52,24 @@ export function readRunEnvelope(input: unknown): RunEnvelope | null {
 function validSummary(value: unknown): value is RunSummary {
   const row = value as RunSummary | undefined;
   if (!row || row.executed !== false || typeof row.id !== "string" || !row.id ||
-      typeof row.task !== "string" || typeof row.state !== "string" ||
-      !["MATCH", "MISMATCH", "UNREVIEWED"].includes(row.evidence) ||
+      typeof row.task !== "string" || typeof row.target !== "string" ||
+      !(isActiveState(row.state) || ["FAILED", "CANCELLED", "COMPLETE", "DISPUTED", "PROPOSED"].includes(row.state)) ||
+      !["MATCHED", "MISMATCH", "INCOMPLETE"].includes(row.evidence ?? "") ||
+      typeof row.updatedAt !== "string" || !Number.isFinite(Date.parse(row.updatedAt)) ||
       typeof row.createdAt !== "string" || !Number.isFinite(Date.parse(row.createdAt)) ||
-      !Number.isInteger(row.callsUsed) || !Number.isInteger(row.maxCalls) ||
+      !Number.isInteger(row.callsUsed) || !Number.isInteger(row.maxCalls) || row.callsUsed < 0 || row.callsUsed > row.maxCalls ||
       !Array.isArray(row.reviewReasons) || !row.reviewReasons.every(r => typeof r === "string") ||
       !(row.failureCode === null || typeof row.failureCode === "string") ||
       !(row.verdict === null || ["AGREE", "DISAGREE", "ABSTAIN"].includes(row.verdict))) return false;
-  if (row.evidence === "MISMATCH") return row.state === "FAILED" && row.failureCode === "EVIDENCE_MISMATCH";
-  return ["COMPLETE", "PROPOSED", "DISPUTED"].includes(row.state) === (row.evidence === "MATCH");
+  if (row.evidence === "MISMATCH") {
+    return row.verdict === null && row.reviewReasons.length === 0 && row.latestReceipt === null;
+  }
+  if (row.evidence === "MATCHED") {
+    return row.failureCode === null && !!row.latestReceipt && (row.state === "DISPUTED"
+      ? row.verdict === "DISAGREE" || row.verdict === "ABSTAIN"
+      : (row.state === "COMPLETE" || row.state === "PROPOSED") && row.verdict === "AGREE");
+  }
+  return true;
 }
 
 function validDetail(value: unknown): value is RunDetail {
@@ -67,9 +79,12 @@ function validDetail(value: unknown): value is RunDetail {
     s.index === index && ["code", "analysis"].includes(s.kind) && typeof s.state === "string" &&
     typeof s.instruction === "string" && (s.output === null || typeof s.output === "string")) &&
     Array.isArray(row.receipts) && typeof row.chain?.ok === "boolean" &&
-    (row.evidence !== "MATCH" || (row.chain.ok && row.steps.length > 0 &&
-      row.receipts.length === row.steps.length + 3)) &&
-    (row.evidence !== "MISMATCH" || (!row.chain.ok && !row.steps.length));
+    (row.evidence === "MISMATCH"
+      ? row.receipts.length === 0 && row.steps.every(step => step.output === null)
+      : row.chain.ok && row.receipts.every(link => typeof link?.kind === "string" &&
+        typeof link.digestSha256 === "string" && /^[a-f0-9]{64}$/.test(link.digestSha256)) &&
+        (row.receipts.at(-1)?.digestSha256 ?? null) === row.latestReceipt &&
+        (row.evidence !== "MATCHED" || (row.steps.length > 0 && row.receipts.length === row.steps.length + 3)));
 }
 
 const REFUSALS: Record<string, string> = {
@@ -93,7 +108,6 @@ export function refusalMessage(status: number, code: string | null | undefined):
 }
 
 const FAILURES: Record<string, string> = {
-  EVIDENCE_MISMATCH: "saved content does not match its receipts",
   INTERRUPTED: "interrupted, the run stopped responding",
   MODEL_DISABLED: "model requests are disabled",
   MODEL_CLOUD_DISABLED: "cloud requests are disabled",
@@ -122,7 +136,6 @@ export function stateBadge(
   state: string,
   failureCode: string | null,
   deferredSteps = 0,
-  verdict: string | null = null,
 ): { label: string; tone: BadgeTone } {
   switch (state) {
     case "PROPOSED":
@@ -133,9 +146,7 @@ export function stateBadge(
         ? { label: "Reviewed: code steps not executed", tone: "pending" }
         : { label: "Complete", tone: "allow" };
     case "DISPUTED":
-      return verdict === "ABSTAIN"
-        ? { label: "Reviewer abstained", tone: "pending" }
-        : { label: "Disputed by reviewer", tone: "deny" };
+      return { label: "Disputed by reviewer", tone: "deny" };
     case "CANCELLED":
       return { label: "Cancelled", tone: "default" };
     case "FAILED":
@@ -158,4 +169,36 @@ export function stepNote(state: string): string | null {
   if (state === "PENDING") return "Waiting";
   if (state === "FAILED") return "Failed";
   return null;
+}
+
+export function reviewBadge(run: RunSummary): ReturnType<typeof stateBadge> {
+  if (run.evidence === "MISMATCH") return { label: "Receipt mismatch", tone: "deny" };
+  if (["COMPLETE", "PROPOSED", "DISPUTED"].includes(run.state) && run.evidence !== "MATCHED") {
+    return { label: "Review unconfirmed", tone: "pending" };
+  }
+  if (run.state === "DISPUTED" && run.verdict === "ABSTAIN") {
+    return { label: "Reviewer abstained", tone: "pending" };
+  }
+  return stateBadge(run.state, run.failureCode, run.deferredSteps ?? 0);
+}
+
+export function evidenceLabel(run: RunDetail): string {
+  if (!run.chain.ok || run.evidence === "MISMATCH") return "Receipt mismatch. Review withheld.";
+  if (run.evidence === "MATCHED") return "Recorded review matches the task and outputs. Unsigned.";
+  if (run.receipts.length === 0) return "No receipts yet.";
+  return "No complete review confirmed.";
+}
+
+/** Never let an earlier detail request overrule a more recent list snapshot. */
+export function sameSnapshot(row: RunSummary, detail: RunDetail | null): detail is RunDetail {
+  return !!detail && row.id === detail.id && row.updatedAt === detail.updatedAt &&
+    row.task === detail.task && row.target === detail.target && row.state === detail.state &&
+    row.evidence === detail.evidence && row.latestReceipt === detail.latestReceipt &&
+    row.verdict === detail.verdict && row.callsUsed === detail.callsUsed;
+}
+
+/** A momentary list failure should not retire the refresh loop. */
+export function pollDelay(transientFailures: number, active: boolean): number | null {
+  if (transientFailures > 0) return Math.min(30_000, 3_000 * 2 ** Math.min(transientFailures - 1, 4));
+  return active ? 3_000 : null;
 }
