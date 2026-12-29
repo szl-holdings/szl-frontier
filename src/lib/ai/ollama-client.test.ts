@@ -91,6 +91,23 @@ test("empty content is refused", async () => {
   assert.equal(r.code, "EMPTY");
 });
 
+test("escaped invalid text cannot become a completion receipt, and valid pairs survive", async () => {
+  for (const content of ["x\u0000", "\ud800x", "x\udfff", "\ud83d\ude80"]) {
+    const h = harness([() => json(200, {
+      model: req.model, message: { role: "assistant", content }, done: true, done_reason: "stop",
+    })]);
+    const result = await completeOllama(req, h.deps);
+    assert.equal(h.calls.length, 1);
+    if (content === "🚀") {
+      assert.ok(result.ok);
+      assert.equal(result.text, content);
+    } else {
+      assert.ok(!result.ok);
+      assert.equal(result.code, "BAD_RESPONSE");
+    }
+  }
+});
+
 test("429 then success retries once", async () => {
   const h = harness([() => json(429, {}), good]);
   const r = await completeOllama(req, h.deps);
@@ -182,4 +199,76 @@ test("oversized responses fail before accepting a small answer", async () => {
   }
   assert.ok(cancelled);
   assert.ok(reads < 24);
+});
+
+test("long provider waits stop before sleep or another call reservation", async () => {
+  const now = Date.parse("2026-12-28T12:00:00Z");
+  for (const [status, value] of [
+    [429, "21"],
+    [503, new Date(now + 21_000).toUTCString()],
+    [429, "20.000000000000000001"],
+    [503, "9".repeat(400)],
+  ] as const) {
+    let charges = 0;
+    const waits: number[] = [];
+    const h = harness([() => json(status, {}, { "Retry-After": value }), good]);
+    const result = await completeOllama(req, {
+      ...h.deps, now: () => now,
+      sleep: async ms => { waits.push(ms); },
+      beforeAttempt: async () => { charges++; },
+    });
+    assert.ok(!result.ok, value);
+    assert.equal(result.code, "RETRY_AFTER_LIMIT");
+    assert.deepEqual([result.attempts, h.calls.length, charges, waits], [1, 1, 1, []]);
+  }
+});
+
+test("allowed retry waits are rounded up and replayed exactly, including the cap", async () => {
+  const now = Date.parse("2026-12-28T12:00:00Z");
+  for (const [value, expected] of [
+    ["0", 0], ["0.00001", 1], ["1.001", 1001], ["00020.000", 20_000],
+    [new Date(now + 20_000).toUTCString(), 20_000],
+    [new Date(now - 1000).toUTCString(), 0],
+    [null, 250],
+  ] as const) {
+    const waits: number[] = [];
+    let charges = 0;
+    const h = harness([() => json(503, {}, value === null ? {} : { "Retry-After": value }), good]);
+    const result = await completeOllama(req, {
+      ...h.deps, now: () => now,
+      sleep: async ms => { waits.push(ms); },
+      beforeAttempt: async () => { charges++; },
+    });
+    assert.ok(result.ok);
+    assert.deepEqual([h.calls.length, charges, waits], [2, 2, [expected]]);
+  }
+});
+
+test("an ambiguous Retry-After cannot silently become a short backoff", async () => {
+  for (const value of ["", "-1", "1, 600", "later", "Fri, 31 Feb 2034 12:00:00 GMT"]) {
+    const h = harness([() => json(429, {}, { "Retry-After": value }), good]);
+    const result = await completeOllama(req, { ...h.deps, sleep: async () => assert.fail("unexpected retry") });
+    assert.ok(!result.ok);
+    assert.equal(result.code, "RETRY_AFTER_INVALID");
+    assert.equal(h.calls.length, 1);
+  }
+});
+
+test("a permitted wait that reaches the deadline cannot reserve another attempt", async () => {
+  let now = 0;
+  let charges = 0;
+  const h = harness([
+    () => { now += 100_000; return json(503, {}); },
+    () => { now += 59_750; return json(429, {}, { "Retry-After": "20" }); },
+    good,
+  ]);
+  const waits: number[] = [];
+  const result = await completeOllama(req, {
+    ...h.deps, now: () => now,
+    sleep: async ms => { waits.push(ms); now += ms; },
+    beforeAttempt: async () => { charges++; },
+  });
+  assert.ok(!result.ok);
+  assert.equal(result.code, "DEADLINE");
+  assert.deepEqual([h.calls.length, charges, waits], [2, 2, [250]]);
 });

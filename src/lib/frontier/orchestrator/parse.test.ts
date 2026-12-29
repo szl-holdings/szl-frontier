@@ -79,6 +79,25 @@ test("a valid verdict parses", () => {
   assert.equal(parseVerdict('{"verdict":"ABSTAIN","reasons":["no basis"]}').ok, true);
 });
 
+test("validate decoded instructions and review reasons before storing or truncating them", () => {
+  for (const invalid of ["a\u0000b", "a\ud800b", "a\udfffb"]) {
+    assert.deepEqual(parsePlan(plan([step("code", invalid)])), { ok: false, code: "PLAN_BAD_STEP" });
+    const review = JSON.stringify({ verdict: "AGREE", reasons: ["ok", "x".repeat(1000) + invalid] });
+    assert.deepEqual(parseVerdict(review), { ok: false, code: "REVIEW_UNPARSEABLE" });
+  }
+  const steps = [step("analysis", "Observe 🚀")];
+  assert.deepEqual(parsePlan(plan(steps)), { ok: true, steps });
+});
+
+test("the reason limit keeps whole Unicode pairs and the existing UTF-16 length bound", () => {
+  const exact = "x".repeat(998) + "🚀";
+  const prefix = "x".repeat(999);
+  const reasons = [exact + "!", prefix + "🚀", prefix + "ab"];
+  assert.deepEqual(parseVerdict(JSON.stringify({ verdict: "AGREE", reasons })), {
+    ok: true, verdict: "AGREE", reasons: [exact, prefix, prefix + "a"],
+  });
+});
+
 test("verdicts outside the enum or malformed are refused", () => {
   for (const bad of [
     '{"verdict":"agree","reasons":["ok"]}',

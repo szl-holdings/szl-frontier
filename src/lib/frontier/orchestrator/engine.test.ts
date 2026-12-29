@@ -94,6 +94,18 @@ test("startRun refuses when planner and reviewer are the same model", async () =
   assert.deepEqual(await startRun(h.deps, input()), { ok: false, code: "SAME_MODEL" });
 });
 
+test("an invalid worker result never reaches storage or the reviewer", async () => {
+  for (const answer of ["a\u0000b", "a\ud800b", "a\udfffb"]) {
+    const h = harness([PLAN, answer, AGREE]);
+    const id = await started(h);
+    await executeRun(h.deps, id);
+    const run = await h.store.getRun(id);
+    assert.equal(run?.failureCode, "MODEL_BAD_RESPONSE");
+    assert.equal(h.calls.length, 2);
+    assert.equal((await h.store.getSteps(id))[0].output, null);
+  }
+});
+
 test("startRun queues a run with a ten-attempt lease bound to the target", async () => {
   const h = harness([]);
   const r = await startRun(h.deps, input({ task: `  ${TASK}  ` }));

@@ -23,6 +23,12 @@ The Runs API compares a closed review against its stored task, target repository
 
 The sender and verifier use the same request serialization. Version 2 requests direct Kimi answers within the original token limits. Earlier bound runs still verify against the original request bytes. Truncated answers cannot pass review. For each stage the server checks the recorded request hash against the reconstructed input, including the exact transcript reviewed by Nemotron. A worker result must also match the recorded response hash. Planner and reviewer replies are parsed into structured fields. Their original response text is not retained, so this check cannot independently reconstruct those two raw responses. Receipts remain unsigned and give no authority to run a proposal.
 
+## Provider waits and saved text
+
+For a 429 or 5xx response, the model client honors a retry interval up to 20 seconds if the next attempt fits within the remaining time. It accepts seconds (including fractions rounded up to milliseconds) or a standard GMT date such as `Mon, 28 Dec 2026 12:00:00 GMT`. Without a retry header it uses the existing backoff. An excessive, malformed or ambiguous interval ends the run before another call is reserved. The Runs panel shows the reason. While model requests are enabled, the same operator can replay the original request ID, task and target to retrieve the saved outcome.
+
+Tasks, model replies, decoded plan instructions and reviewer reasons must contain valid Unicode text without NUL. The server rejects invalid tasks before scheduling. An invalid reply ends the run. The reason length limit preserves complete Unicode pairs.
+
 ## Recovering an interrupted run
 
 The executor runs inside the app process. A restart can interrupt a run. After more than 15 minutes without a heartbeat, listing, opening or cancelling a run records the interruption and frees its active slot. Starting new work also checks the operator's active slots, including runs outside the latest page. Opening a run affects only that run. Neither recovery nor refresh restarts model work.

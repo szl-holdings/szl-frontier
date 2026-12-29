@@ -9,7 +9,8 @@
  * an UNSIGNED_HONEST receipt holding hashes only: never prompts, completions
  * or keys. Presence is not authority.
  */
-import { backoffMs, parseRetryAfterMs } from "./grok-client.ts";
+import { backoffMs } from "./grok-client.ts";
+import { isPersistableText } from "../persistable-text.ts";
 import {
   sealReceipt,
   sha256Hex,
@@ -46,6 +47,8 @@ export type OllamaErrorCode =
   | "TIMEOUT"
   | "DEADLINE"
   | "HTTP_STATUS"
+  | "RETRY_AFTER_LIMIT"
+  | "RETRY_AFTER_INVALID"
   | "RETRIES_EXHAUSTED"
   | "BAD_RESPONSE"
   | "INCOMPLETE"
@@ -85,6 +88,26 @@ export type OllamaDeps = {
 
 function isRetryableStatus(status: number): boolean {
   return status === 429 || (status >= 500 && status <= 599);
+}
+
+/** Keep fractional seconds compatible without rounding a provider minimum down.
+ * An overflowing decimal is an excessive wait, never a missing header. */
+function providerWaitMs(header: string, nowMs: number): number | null {
+  const raw = header.trim();
+  const decimal = /^(\d+)(?:\.(\d+))?$/.exec(raw);
+  if (decimal) {
+    const fraction = decimal[2] ?? "";
+    const wholeMs = Number(decimal[1]) * 1000;
+    const partialMs = Number(fraction.slice(0, 3).padEnd(3, "0"));
+    const roundUp = /[1-9]/.test(fraction.slice(3)) ? 1 : 0;
+    const total = wholeMs + partialMs + roundUp;
+    return Number.isSafeInteger(total) ? total : Infinity;
+  }
+  // Round-trip the HTTP date. Date.parse alone accepts combined fields,
+  // bogus days and numeric strings such as "-1".
+  const date = new Date(raw);
+  if (!Number.isFinite(date.getTime()) || date.toUTCString().toLowerCase() !== raw.toLowerCase()) return null;
+  return Math.max(0, date.getTime() - nowMs);
 }
 
 function isAbort(err: unknown): boolean {
@@ -194,7 +217,16 @@ export async function completeOllama(
           return fail("HTTP_STATUS", `AI provider returned HTTP ${res.status}`, attempt);
         }
         reason = `HTTP ${res.status}`;
-        retryAfterMs = parseRetryAfterMs(res.headers.get("retry-after"), now());
+        const header = res.headers.get("retry-after");
+        if (header !== null) {
+          retryAfterMs = providerWaitMs(header, now());
+          if (retryAfterMs === null) {
+            return fail("RETRY_AFTER_INVALID", "Invalid provider retry interval", attempt);
+          }
+          if (retryAfterMs > policy.retryAfterCapMs) {
+            return fail("RETRY_AFTER_LIMIT", "Provider wait exceeds the retry limit", attempt);
+          }
+        }
       } else {
         let body: unknown;
         try {
@@ -228,7 +260,7 @@ export async function completeOllama(
           (parsed.message.images != null && !(Array.isArray(parsed.message.images) && parsed.message.images.length === 0)) ||
           (parsed.message.tool_calls != null &&
             !(Array.isArray(parsed.message.tool_calls) && parsed.message.tool_calls.length === 0)) ||
-          text.length > 16_384 || text.includes("\u0000")
+          text.length > 16_384 || !isPersistableText(text)
         ) return fail("BAD_RESPONSE", "Invalid model or assistant text", attempt);
         const payload: OllamaCompletionReceipt = {
           schema: OLLAMA_COMPLETION_SCHEMA,
@@ -265,10 +297,7 @@ export async function completeOllama(
         attempt,
       );
     }
-    const delay =
-      retryAfterMs !== null
-        ? Math.min(retryAfterMs, policy.retryAfterCapMs)
-        : backoffMs(attempt, policy, random);
+    const delay = retryAfterMs ?? backoffMs(attempt, policy, random);
     if (now() + delay >= deadline) {
       return fail(
         "DEADLINE",

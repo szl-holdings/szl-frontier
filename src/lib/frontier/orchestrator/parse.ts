@@ -4,6 +4,8 @@
  * does not parse fails the run closed; nothing here guesses.
  */
 
+import { isPersistableText } from "../../persistable-text.ts";
+
 export const MAX_PLAN_STEPS = 8;
 export const MAX_INSTRUCTION_CHARS = 2000;
 export const MAX_REASONS = 12;
@@ -93,7 +95,7 @@ export function parsePlan(text: string): PlanResult {
     const s = raw as { kind?: unknown; instruction?: unknown } | null;
     if (!s || typeof s !== "object") return { ok: false, code: "PLAN_BAD_STEP" };
     if (s.kind !== "analysis" && s.kind !== "code") return { ok: false, code: "PLAN_BAD_STEP" };
-    if (typeof s.instruction !== "string") return { ok: false, code: "PLAN_BAD_STEP" };
+    if (!isPersistableText(s.instruction)) return { ok: false, code: "PLAN_BAD_STEP" };
     const instruction = s.instruction.trim();
     if (!instruction || instruction.length > MAX_INSTRUCTION_CHARS) {
       return { ok: false, code: "PLAN_BAD_STEP" };
@@ -110,6 +112,11 @@ export function parseVerdict(text: string): VerdictResult {
   const verdict = obj.verdict;
   if (verdict !== "AGREE" && verdict !== "DISAGREE" && verdict !== "ABSTAIN") return bad;
   if (!Array.isArray(obj.reasons) || obj.reasons.length > MAX_REASONS) return bad;
-  if (!obj.reasons.every((r) => typeof r === "string")) return bad;
-  return { ok: true, verdict, reasons: (obj.reasons as string[]).map((r) => r.slice(0, 1000)) };
+  if (!obj.reasons.every(isPersistableText)) return bad;
+  const reasons = obj.reasons.map((reason) => {
+    // Preserve the existing UTF-16 limit without saving half of a pair.
+    const prefix = reason.slice(0, 1000);
+    return /[\ud800-\udbff]$/.test(prefix) ? prefix.slice(0, -1) : prefix;
+  });
+  return { ok: true, verdict, reasons };
 }

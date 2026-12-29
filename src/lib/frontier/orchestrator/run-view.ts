@@ -120,6 +120,8 @@ const FAILURES: Record<string, string> = {
   MODEL_HTTP_STATUS: "the model provider refused the request",
   MODEL_TIMEOUT: "the model provider timed out",
   MODEL_DEADLINE: "the model provider took too long",
+  MODEL_RETRY_AFTER_LIMIT: "the provider requested a longer wait than this run allows",
+  MODEL_RETRY_AFTER_INVALID: "the provider returned an invalid retry interval",
   MODEL_RETRIES_EXHAUSTED: "the model provider was unavailable",
   MODEL_INCOMPLETE: "the model answer was cut off",
   MODEL_EMPTY: "the model returned nothing",
