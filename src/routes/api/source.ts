@@ -1,5 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { readGitHubHead } from "@/lib/frontier/github-head.server";
 import {
+  DEPLOYMENT_SOURCE_ORIGIN,
   deploymentSourceRequestUrl,
   fetchDeploymentSourceRevision,
   sourcePayload,
@@ -8,15 +10,14 @@ import {
 export const Route = createFileRoute("/api/source")({
   server: {
     handlers: {
-      GET: async ({ request }) =>
-        new Response(
-          JSON.stringify(
-            sourcePayload({
-              deploymentSourceRevision: await fetchDeploymentSourceRevision(
-                deploymentSourceRequestUrl(request),
-              ),
-            }),
-          ),
+      GET: async ({ request }) => {
+        const url = deploymentSourceRequestUrl(request);
+        const [deploymentSourceRevision, githubHead] = await Promise.all([
+          fetchDeploymentSourceRevision(url),
+          new URL(url).origin === DEPLOYMENT_SOURCE_ORIGIN ? readGitHubHead() : null,
+        ]);
+        return new Response(
+          JSON.stringify(sourcePayload({ deploymentSourceRevision, githubHead })),
           {
             status: 200,
             headers: {
@@ -28,7 +29,8 @@ export const Route = createFileRoute("/api/source")({
               "x-szl-reconciled-head-class": "MODELED",
             },
           },
-        ),
+        );
+      },
     },
   },
 });

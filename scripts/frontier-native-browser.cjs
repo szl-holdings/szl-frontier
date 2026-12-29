@@ -202,6 +202,41 @@ async function contextPage(browser, options = {}, failCorpus = false) {
     check('interactive navigation makes no write calls or external requests', !interactive.writes.length && !interactive.external.length && !interactive.errors.length, interactive.errors);
     await interactive.context.close();
 
+    const audit = await contextPage(browser, { viewport: { width: 320, height: 800 } });
+    const auditPage = audit.page;
+    const auditUrl = origin + '/frontier?tab=audit';
+    const standalone = await auditPage.request.get(origin + '/api/source');
+    assert.equal(standalone.status(), 200);
+    const observed = await standalone.json();
+    assert.equal(observed.productionAuthorization, false);
+    assert.equal(observed.headMatch, 'UNAVAILABLE');
+    const sha = 'd'.repeat(40);
+    const example = {
+      ...observed, deploymentSourceRevision: sha, deploymentSourceBound: true,
+      deploymentSourceRevisionClass: 'REACHABLE', liveGitHubHead: sha,
+      liveGitHubHeadClass: 'REACHABLE', liveGitHubHeadObservedAt: observed.checkedAt,
+      reconciledPinMatch: 'DRIFT', headMatch: 'MATCH',
+    };
+    let offline = false;
+    await auditPage.route('**/api/source', route => route.fulfill(offline
+      ? { status: 503, contentType: 'text/plain', body: 'Unavailable' }
+      : { status: 200, json: example }));
+    await auditPage.goto(auditUrl);
+    const comparison = auditPage.getByRole('region', { name: 'Deployment comparison' });
+    await comparison.getByText('Deployment matches GitHub main.').waitFor();
+    check('source comparison shows two matching revisions while keeping HOLD',
+      await comparison.getByText(sha.slice(0, 10), { exact: true }).count() === 2 &&
+      await comparison.getByText('HOLD', { exact: true }).isVisible());
+    check('source comparison fits a narrow display', await comparison.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+    offline = true;
+    await comparison.getByRole('button', { name: 'Refresh source' }).click();
+    await comparison.getByText('Source check failed. Try again.').waitFor();
+    check('a failed refresh removes previous source evidence',
+      !await comparison.getByText(sha.slice(0, 10), { exact: true }).count() &&
+      !await comparison.getByText('Deployment matches GitHub main.').count());
+    check('source comparison stays read-only and same-origin', !audit.writes.length && !audit.external.length && !audit.errors.length);
+    await audit.context.close();
+
     const failure = await contextPage(browser, {}, true);
     await failure.page.goto(origin); await failure.page.getByText('Yachay unavailable · UNAVAILABLE', { exact: true }).waitFor();
     check('failed corpus is explicitly unavailable, never a measured index or zero', await failure.page.getByText('brain —', { exact: true }).isVisible() && !await failure.page.getByText('Yachay index ready · MEASURED', { exact: true }).count());
