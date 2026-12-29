@@ -3,3 +3,4 @@ public/frontier/*.json text eol=lf
 hf/dataset/*.json text eol=lf
 frontier/waves/2026-09-08-kimi-hy4-spark.json text eol=lf
 frontier/waves/2026-09-08-minicpm5-matched-worker.json text eol=lf
+public/quartet/proofs/Quartet.lean text eol=lf

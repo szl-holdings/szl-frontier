@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { replay } from "../src/lib/frontier/quartet.ts";
 import { serveQuartet } from "../src/lib/frontier/quartet-server.ts";
 
 const graph = JSON.parse(readFileSync(new URL("../quartet/graph.json", import.meta.url), "utf8"));
@@ -36,17 +37,34 @@ test("Python independently replays the HTTP snapshot and rejects drift", async (
   assert.equal(report.payload_sha256, data.receipt.payload_sha256);
   assert.equal(report.productionAuthorization, false);
   assert.equal(report.promotion, "HOLD");
+  const reverseKeys = (obj) => Object.fromEntries(Object.entries(obj).reverse());
+  for (const reordered of [
+    reverseKeys(data),
+    { ...data, graph: reverseKeys(data.graph) },
+    { ...data, graph: { ...data.graph, nodes: data.graph.nodes.map(reverseKeys) } },
+    { ...data, receipt: reverseKeys(data.receipt) },
+  ]) {
+    const result = run(identity, reordered);
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(await replay(reordered, head, data.checkedAt), data);
+  }
   assert.equal(run(identity, data, "a".repeat(40)).status, 1);
   assert.equal(run({ ...identity, surface: "other" }, data).status, 1);
   for (const change of [
     { checkedAt: 0, expiresAt: 120_000 }, { checkedAt: true }, { expiresAt: data.expiresAt + 1 },
     { receipt: { ...data.receipt, actor: "other" } }, { graph: { ...graph, title: "changed" } },
+    { graph: { ...graph, nodes: [...graph.nodes].reverse() } },
+    { receipt: { ...data.receipt, gates: [...data.receipt.gates].reverse() } },
+    { receipt: { ...data.receipt, extra: false } },
+    { receipt: { ...data.receipt, actor: undefined } },
     { promotion: "GO" }, { toolExecution: 0 }, { productionAuthorization: 0 },
     { binding: "UNBOUND_PREVIEW" }, { extra: false },
   ]) {
-    const rejection = run(identity, { ...data, ...change });
+    const changed = JSON.parse(JSON.stringify({ ...data, ...change }));
+    const rejection = run(identity, changed);
     assert.equal(rejection.status, 1);
     assert.match(rejection.stderr, /^Quartet readback failed:/);
+    await assert.rejects(replay(changed, head, data.checkedAt));
   }
   const duplicate = '{"schema":"shadowed",' + JSON.stringify(data).slice(1);
   assert.match(run(identity, duplicate).stderr, /duplicate field/);

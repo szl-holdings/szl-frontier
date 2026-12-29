@@ -64,6 +64,22 @@ export function snapshot(graph: QuartetGraph, revision: string | null, checkedAt
 
 export type Snapshot = ReturnType<typeof snapshot>;
 
+// JSON object order is insignificant, including inside a receipt. Keep array
+// order and primitive types exact. The graph is already checked and shared.
+function sameJson(actual: unknown, expected: unknown): boolean {
+  if (actual === expected) return true;
+  if (!actual || !expected || typeof actual !== "object" || typeof expected !== "object") return false;
+  if (Array.isArray(actual) || Array.isArray(expected)) {
+    return Array.isArray(actual) && Array.isArray(expected) &&
+      actual.length === expected.length && expected.every((item, i) => sameJson(actual[i], item));
+  }
+  const a = actual as Record<string, unknown>;
+  const b = expected as Record<string, unknown>;
+  const keys = Object.keys(b);
+  return Object.keys(a).length === keys.length &&
+    keys.every((key) => Object.hasOwn(a, key) && sameJson(a[key], b[key]));
+}
+
 export async function replay(value: unknown, revision: string | null, now: number): Promise<Snapshot> {
   if (revision !== null && (typeof revision !== "string" || !/^[0-9a-f]{40}$/.test(revision))) {
     throw new Error("Quartet drift");
@@ -77,6 +93,6 @@ export async function replay(value: unknown, revision: string | null, now: numbe
   ) throw new Error("Expired Quartet observation");
   const expected = snapshot(await checkedGraph(candidate.graph), revision, candidate.checkedAt);
   // Reconstruct every field. Reject extra capabilities and altered attribution.
-  if (JSON.stringify(candidate) !== JSON.stringify(expected)) throw new Error("Quartet drift");
+  if (!sameJson(candidate, expected)) throw new Error("Quartet drift");
   return expected;
 }
