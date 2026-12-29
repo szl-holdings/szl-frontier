@@ -3,7 +3,7 @@
  * in, so every rule here is testable without a server. The routes under
  * src/routes/api/orchestrator/ only resolve the session and call these.
  */
-import { isOperator } from "../../auth/operators.ts";
+import { isOperator, type OperatorBinding } from "../../auth/operators.ts";
 import { verifyChain } from "./receipt-chain.ts";
 import {
   ALLOWED_TARGETS,
@@ -21,7 +21,7 @@ export type HttpUser = { id: string; email: string | null };
 export type HttpDeps = {
   engine: EngineDeps;
   user: HttpUser | null;
-  allowlist: string[];
+  allowlist: readonly OperatorBinding[];
   /** Start executing a queued run in the background. Called once per created run. */
   schedule: (runId: string) => void;
 };
@@ -38,7 +38,7 @@ const refuse = (status: number, error: string): HttpResult => ({ status, body: e
 /** 401 for no session, 403 for a session that is not an allow-listed operator. */
 function gate(deps: HttpDeps): { user: HttpUser } | HttpResult {
   if (!deps.user) return refuse(401, "UNAUTHENTICATED");
-  if (!isOperator(deps.user.email, deps.allowlist)) return refuse(403, "NOT_OPERATOR");
+  if (!isOperator(deps.user, deps.allowlist)) return refuse(403, "NOT_OPERATOR");
   return { user: deps.user };
 }
 
