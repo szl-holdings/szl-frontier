@@ -66,7 +66,20 @@ export function OrchestratorRunsPanel() {
   const reload = () => setTick((n) => n + 1);
 
   const [readError, setReadError] = useState<string | null>(null);
+  function revoke(message: string) {
+    setBlocked(message);
+    setCanStart(null);
+    setTask("");
+    submission.current = null;
+    setNotice(null);
+    setReadError(null);
+    setOpenId(null);
+    setDetail(null);
+    setRuns([]);
+  }
+
   useEffect(() => {
+    if (blocked) return;
     let active = true;
     let failures = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -82,13 +95,7 @@ export function OrchestratorRunsPanel() {
       setCanStart(null);
       setDetail(null);
       if (status === 401 || status === 403) {
-        setBlocked(message);
-        setTask("");
-        submission.current = null;
-        setNotice(null);
-        setReadError(null);
-        setOpenId(null);
-        setRuns([]);
+        revoke(message);
         return;
       }
       setReadError(message);
@@ -148,7 +155,7 @@ export function OrchestratorRunsPanel() {
       pause();
       document.removeEventListener("visibilitychange", visibilityChanged);
     };
-  }, [openId, tick]);
+  }, [blocked, openId, tick]);
 
   async function submit() {
     if (!canStart) return;
@@ -161,6 +168,7 @@ export function OrchestratorRunsPanel() {
       body: JSON.stringify({ task, requestId: submission.current.id }),
     });
     setPending(false);
+    if (!created.ok && (created.status === 401 || created.status === 403)) return revoke(created.message);
     if (!created.ok || !created.data.run) {
       setCanStart(null);
       setNotice(created.ok ? "Run not confirmed. Retry with the same task." : created.message);
@@ -174,6 +182,7 @@ export function OrchestratorRunsPanel() {
 
   async function cancel(id: string) {
     const cancelled = await call(`${RUNS_URL}/${encodeURIComponent(id)}`, { method: "DELETE" });
+    if (!cancelled.ok && (cancelled.status === 401 || cancelled.status === 403)) return revoke(cancelled.message);
     if (!cancelled.ok) setNotice(cancelled.message);
     reload();
   }
@@ -195,7 +204,7 @@ export function OrchestratorRunsPanel() {
         </CardDescription>
       </CardHeader>
       <CardBody className="space-y-4">
-        <Button size="sm" variant="secondary" onClick={reload}>
+        <Button size="sm" variant="secondary" onClick={() => { setBlocked(null); reload(); }}>
           Refresh runs
         </Button>
         {blocked ? (

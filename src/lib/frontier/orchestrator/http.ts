@@ -44,7 +44,7 @@ function gate(deps: HttpDeps): { user: HttpUser } | HttpResult {
 function summary(view: RunRecord, steps: StepRecord[], evidence: ReviewEvidence): Record<string, unknown> {
   return {
     id: view.id,
-    task: view.task,
+    task: evidence === "MISMATCH" ? "Saved task withheld" : view.task,
     target: view.target,
     state: view.state,
     failureCode: view.failureCode,
@@ -67,10 +67,10 @@ async function detail(deps: HttpDeps, run: RunRecord): Promise<Record<string, un
   const evidence = await reviewEvidence(run, steps, chain);
   return {
     ...summary(run, steps, evidence),
-    steps: steps.map((step) => ({
-      index: step.index,
+    steps: steps.map((step, index) => ({
+      index: evidence === "MISMATCH" ? index : step.index,
       kind: step.kind,
-      instruction: step.instruction,
+      instruction: evidence === "MISMATCH" ? "" : step.instruction,
       state: step.state,
       output: evidence === "MISMATCH" ? null : step.output,
       executed: false,

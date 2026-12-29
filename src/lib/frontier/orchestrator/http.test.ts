@@ -320,7 +320,7 @@ test("a changed result is withheld even with the original intact chain", async (
   assert.equal(detail.steps[0].output, null);
   assert.equal(detail.verdict, null);
   assert.deepEqual(detail.reviewReasons, []);
-  assert.doesNotMatch(JSON.stringify(reply.body), /unreviewed change/);
+  assert.doesNotMatch(JSON.stringify(reply.body), /unreviewed change|Draft one test|Draft a test/);
   assert.match(evidenceLabel(detail), /mismatch/);
   const listed = readRunEnvelope((await handleList(h.deps)).body)?.runs?.[0];
   assert.ok(listed);

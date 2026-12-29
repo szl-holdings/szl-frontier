@@ -35,7 +35,7 @@ export async function exerciseRuns({ page, origin, check, out }) {
     }),
   };
   const deps = { engine, user, allowlist: [user], schedule: id => scheduled.push(id) };
-  let detailStatus = 200;
+  let detailStatus = 200, listReads = 0;
   await page.route(url => url.origin === origin &&
     (url.pathname === prefix || url.pathname.startsWith(prefix + "/")), async route => {
     const request = route.request();
@@ -53,6 +53,7 @@ export async function exerciseRuns({ page, origin, check, out }) {
       }
       assert.equal(result.status, 200);
     } else if (request.method() === "GET" && !id) {
+      listReads++;
       result = await handleList(deps);
     } else if (request.method() === "GET" && id) {
       if (detailStatus === 503) return route.fulfill({ status: 503, json: {} });
@@ -85,6 +86,19 @@ export async function exerciseRuns({ page, origin, check, out }) {
   await verified.scrollIntoViewIfNeeded();
   await page.screenshot({ path: out + "/runs-synthetic.png" });
   check("proposal retry reuses the request ID and schedules just once", ids[0] === ids[1] && scheduled.length === 1);
+  // Override visibility only in this isolated CI page. No polling while hidden.
+  const visibility = hidden => page.evaluate(value => {
+    Object.defineProperty(document, "hidden", { configurable: true, value });
+    document.dispatchEvent(new Event("visibilitychange"));
+  }, hidden);
+  const beforeHide = listReads;
+  await visibility(true);
+  await output.waitFor({ state: "detached" });
+  await byButton("Refresh runs").click();
+  await visibility(false);
+  await verified.waitFor();
+  assert.equal(listReads, beforeHide + 1);
+  check("returning to a visible tab reads once and restores the saved proposal", true);
   detailStatus = 503;
   await byButton("Refresh runs").click();
   await page.getByText(/The server reply was not recognised/).waitFor();
@@ -92,9 +106,16 @@ export async function exerciseRuns({ page, origin, check, out }) {
   detailStatus = 200;
   await byButton("Refresh runs").click();
   await verified.waitFor();
+  const beforeRevocation = listReads;
   detailStatus = 403;
   await byButton("Refresh runs").click();
   await page.getByText(/Your account is not on the operator list/).waitFor();
   check("operator access loss clears saved runs", !await task.count() && !await output.count() && !await verified.count());
+  detailStatus = 200;
+  await byButton("Refresh runs").click();
+  await byButton("Show details").waitFor();
+  assert.equal(listReads, beforeRevocation + 2);
+  assert.equal(await task.inputValue(), "");
+  assert.equal(await output.count(), 0);
   assert.equal(models.length, 3);
 }
