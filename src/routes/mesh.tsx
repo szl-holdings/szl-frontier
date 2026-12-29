@@ -1,6 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useState } from "react";
 import { toast } from "sonner";
+import { OrchestratorRunsPanel } from "@/components/orchestrator-runs-panel";
 import { QuartetPanel } from "@/components/quartet-panel";
 import { PageHeader } from "@/components/page-header";
 import { Badge } from "@/components/ui/badge";
@@ -57,6 +58,8 @@ function MeshPage() {
         </CardBody>
       </Card>
 
+      <OrchestratorRunsPanel />
+
       <QuartetPanel />
 
       <div className="grid gap-3 md:grid-cols-2">
@@ -67,7 +70,10 @@ function MeshPage() {
           >
             <div className="flex items-start justify-between gap-3">
               <div>
-                <h2 className="text-sm font-medium">{a.name}</h2>
+                <h2 className="flex flex-wrap items-center gap-2 text-sm font-medium">
+                  {a.name}
+                  <Badge>Simulated</Badge>
+                </h2>
                 <p className="mt-1 text-sm text-muted">{a.mandate}</p>
               </div>
               <Badge tone={a.status === "denied" ? "deny" : a.status === "running" ? "pending" : "allow"}>

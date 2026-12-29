@@ -40,6 +40,8 @@ import { Route as ApiSourceRouteImport } from './routes/api/source'
 import { Route as ApiThreadAuditRouteImport } from './routes/api/thread-audit'
 import { Route as ApiTriadRouteImport } from './routes/api/triad'
 import { Route as ApiWorkstreamsRouteImport } from './routes/api/workstreams'
+import { Route as ApiOrchestratorRunsRouteImport } from './routes/api/orchestrator/runs'
+import { Route as ApiOrchestratorRunsRunIdRouteImport } from './routes/api/orchestrator/runs.$runId'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -196,6 +198,17 @@ const ApiWorkstreamsRoute = ApiWorkstreamsRouteImport.update({
   path: '/api/workstreams',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiOrchestratorRunsRoute = ApiOrchestratorRunsRouteImport.update({
+  id: '/api/orchestrator/runs',
+  path: '/api/orchestrator/runs',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiOrchestratorRunsRunIdRoute =
+  ApiOrchestratorRunsRunIdRouteImport.update({
+    id: '/$runId',
+    path: '/$runId',
+    getParentRoute: () => ApiOrchestratorRunsRoute,
+  } as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
@@ -229,6 +242,8 @@ export interface FileRoutesByFullPath {
   '/api/thread-audit': typeof ApiThreadAuditRoute
   '/api/triad': typeof ApiTriadRoute
   '/api/workstreams': typeof ApiWorkstreamsRoute
+  '/api/orchestrator/runs': typeof ApiOrchestratorRunsRouteWithChildren
+  '/api/orchestrator/runs/$runId': typeof ApiOrchestratorRunsRunIdRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -262,6 +277,8 @@ export interface FileRoutesByTo {
   '/api/thread-audit': typeof ApiThreadAuditRoute
   '/api/triad': typeof ApiTriadRoute
   '/api/workstreams': typeof ApiWorkstreamsRoute
+  '/api/orchestrator/runs': typeof ApiOrchestratorRunsRouteWithChildren
+  '/api/orchestrator/runs/$runId': typeof ApiOrchestratorRunsRunIdRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -296,6 +313,8 @@ export interface FileRoutesById {
   '/api/thread-audit': typeof ApiThreadAuditRoute
   '/api/triad': typeof ApiTriadRoute
   '/api/workstreams': typeof ApiWorkstreamsRoute
+  '/api/orchestrator/runs': typeof ApiOrchestratorRunsRouteWithChildren
+  '/api/orchestrator/runs/$runId': typeof ApiOrchestratorRunsRunIdRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -331,6 +350,8 @@ export interface FileRouteTypes {
     | '/api/thread-audit'
     | '/api/triad'
     | '/api/workstreams'
+    | '/api/orchestrator/runs'
+    | '/api/orchestrator/runs/$runId'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -364,6 +385,8 @@ export interface FileRouteTypes {
     | '/api/thread-audit'
     | '/api/triad'
     | '/api/workstreams'
+    | '/api/orchestrator/runs'
+    | '/api/orchestrator/runs/$runId'
   id:
     | '__root__'
     | '/'
@@ -397,6 +420,8 @@ export interface FileRouteTypes {
     | '/api/thread-audit'
     | '/api/triad'
     | '/api/workstreams'
+    | '/api/orchestrator/runs'
+    | '/api/orchestrator/runs/$runId'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -431,6 +456,7 @@ export interface RootRouteChildren {
   ApiThreadAuditRoute: typeof ApiThreadAuditRoute
   ApiTriadRoute: typeof ApiTriadRoute
   ApiWorkstreamsRoute: typeof ApiWorkstreamsRoute
+  ApiOrchestratorRunsRoute: typeof ApiOrchestratorRunsRouteWithChildren
 }
 
 declare module '@tanstack/react-router' {
@@ -652,8 +678,33 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiWorkstreamsRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/orchestrator/runs': {
+      id: '/api/orchestrator/runs'
+      path: '/api/orchestrator/runs'
+      fullPath: '/api/orchestrator/runs'
+      preLoaderRoute: typeof ApiOrchestratorRunsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/orchestrator/runs/$runId': {
+      id: '/api/orchestrator/runs/$runId'
+      path: '/$runId'
+      fullPath: '/api/orchestrator/runs/$runId'
+      preLoaderRoute: typeof ApiOrchestratorRunsRunIdRouteImport
+      parentRoute: typeof ApiOrchestratorRunsRoute
+    }
   }
 }
+
+interface ApiOrchestratorRunsRouteChildren {
+  ApiOrchestratorRunsRunIdRoute: typeof ApiOrchestratorRunsRunIdRoute
+}
+
+const ApiOrchestratorRunsRouteChildren: ApiOrchestratorRunsRouteChildren = {
+  ApiOrchestratorRunsRunIdRoute: ApiOrchestratorRunsRunIdRoute,
+}
+
+const ApiOrchestratorRunsRouteWithChildren =
+  ApiOrchestratorRunsRoute._addFileChildren(ApiOrchestratorRunsRouteChildren)
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
@@ -687,6 +738,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiThreadAuditRoute: ApiThreadAuditRoute,
   ApiTriadRoute: ApiTriadRoute,
   ApiWorkstreamsRoute: ApiWorkstreamsRoute,
+  ApiOrchestratorRunsRoute: ApiOrchestratorRunsRouteWithChildren,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

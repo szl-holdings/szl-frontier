@@ -216,7 +216,7 @@ export interface IngestJob {
 export interface ModelDef {
   id: string;
   name: string;
-  kind: "reasoner" | "embedder" | "specialist";
+  kind: "reasoner" | "embedder" | "specialist" | "planner" | "reviewer";
   revision: string;
   status: "active" | "shadow" | "retired";
   mandate: string;
@@ -225,7 +225,7 @@ export interface ModelDef {
 export interface ModelRoute {
   id: string;
   at: string;
-  task: "recall" | "expand" | "classify" | "evaluate";
+  task: "recall" | "expand" | "classify" | "evaluate" | "plan" | "review";
   requestedModel: string;
   selectedModel: string;
   allowed: boolean;

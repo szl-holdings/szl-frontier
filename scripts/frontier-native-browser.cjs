@@ -237,6 +237,13 @@ async function contextPage(browser, options = {}, failCorpus = false) {
     check('source comparison stays read-only and same-origin', !audit.writes.length && !audit.external.length && !audit.errors.length);
     await audit.context.close();
 
+    const runs = await contextPage(browser, { viewport: { width: 375, height: 900 } });
+    const { exerciseRuns } = await import('./frontier-runs-browser.mjs');
+    await exerciseRuns({ page: runs.page, origin, check, out });
+    check('operator fixtures stay isolated from real providers and writes',
+      !runs.writes.length && !runs.external.length && !runs.errors.length, runs.errors);
+    await runs.context.close();
+
     const failure = await contextPage(browser, {}, true);
     await failure.page.goto(origin); await failure.page.getByText('Yachay unavailable · UNAVAILABLE', { exact: true }).waitFor();
     check('failed corpus is explicitly unavailable, never a measured index or zero', await failure.page.getByText('brain —', { exact: true }).isVisible() && !await failure.page.getByText('Yachay index ready · MEASURED', { exact: true }).count());

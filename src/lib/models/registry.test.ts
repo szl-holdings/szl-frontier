@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { EMBED_REVISION } from "../covenant/index-engine.ts";
 import { GROK_MODEL_ID, GROK_MODEL_LABEL } from "../ai/grok-model.ts";
-import { MODELS, routeModel } from "./registry.ts";
+import { MODELS, PLANNER_MODEL_ID, REVIEWER_MODEL_ID, routeModel } from "./registry.ts";
 
 // registry.ts imports through the `@/` alias, so this file runs under
 // `--import ./scripts/ts-test-alias.mjs` (see package.json "test:ts").
@@ -56,4 +56,40 @@ test("unknown models fail closed", () => {
     embedRevision: EMBED_REVISION,
   });
   assert.deepEqual(unknown, { allowed: false, selected: null, reason: "unknown model" });
+});
+
+test("plan routes to the Kimi planner", () => {
+  const r = routeModel({ task: "plan", requestedModel: "kimi-k3.1-pro", embedRevision: "" });
+  assert.equal(r.allowed, true);
+  assert.equal(r.selected?.id, PLANNER_MODEL_ID);
+});
+
+test("plan refuses a reviewer model", () => {
+  const r = routeModel({ task: "plan", requestedModel: "nemotron-3.5-super", embedRevision: "" });
+  assert.equal(r.allowed, false);
+  assert.equal(r.reason, "plan requires an active planner");
+});
+
+test("review routes to the Nemotron reviewer", () => {
+  const r = routeModel({ task: "review", requestedModel: "nemotron-3.5-super", embedRevision: "" });
+  assert.equal(r.allowed, true);
+  assert.equal(r.selected?.id, REVIEWER_MODEL_ID);
+});
+
+test("review refuses the planner model", () => {
+  const r = routeModel({ task: "review", requestedModel: "kimi-k3.1-pro", embedRevision: "" });
+  assert.equal(r.allowed, false);
+  assert.equal(r.reason, "review requires an active reviewer");
+});
+
+test("the Nemotron reference placeholder stays shadow", () => {
+  const m = MODELS.find((x) => x.id === "nemotron-specialist");
+  assert.equal(m?.status, "shadow");
+  assert.equal(m?.kind, "specialist");
+});
+
+test("expand refuses the Kimi planner, so Grok stays the only expand model", () => {
+  const r = routeModel({ task: "expand", requestedModel: "kimi-k3.1-pro", embedRevision: "" });
+  assert.equal(r.allowed, false);
+  assert.equal(r.reason, "expand requires an active reasoner");
 });
