@@ -295,6 +295,8 @@ export async function executeRun(deps: EngineDeps, runId: string): Promise<void>
     });
     const reviewed = await call({
       model: reviewer,
+      // Nemotron enables thinking by default. Keep the existing verdict token cap.
+      ...(reviewer.replace(/:cloud$/, "") === DEFAULT_REVIEWER_MODEL ? { think: false as const } : {}),
       maxTokens: 1024,
       temperature: 0,
       messages: [

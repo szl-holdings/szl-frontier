@@ -231,8 +231,10 @@ test("a retried code request keeps one reviewed proposal from the chat client to
     env, beforeAttempt,
     fetch: async (url, init) => {
       assert.equal(url, env.OLLAMA_BASE_URL + "/api/chat");
-      const { model, messages } = JSON.parse(String(init?.body));
+      const { model, messages, think, options } = JSON.parse(String(init?.body));
       const index = models.push(model) - 1;
+      assert.equal(think, index === 2 ? false : undefined);
+      if (index === 2) assert.equal(options.num_predict, 1024);
       if (index === 0) assert.deepEqual(JSON.parse(messages[1].content), { task: request.task });
       if (index === 2) {
         const transcript = JSON.parse(messages[1].content);

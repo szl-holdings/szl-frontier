@@ -32,6 +32,8 @@ export const OLLAMA_POLICY = Object.freeze({
 export type OllamaMsg = { role: "system" | "user" | "assistant"; content: string };
 export type OllamaRequest = {
   model: string;
+  /** Reserve the bounded response for the verdict when the reviewer supports this option. */
+  think?: false;
   messages: OllamaMsg[];
   maxTokens: number;
   temperature: number;
@@ -162,6 +164,7 @@ export async function completeOllama(
     model: wireModel,
     messages: req.messages,
     stream: false,
+    ...(req.think === false ? { think: false } : {}),
     options: { temperature: req.temperature, num_predict: req.maxTokens },
   });
   const requestSha256 = await sha256Hex(requestText);
