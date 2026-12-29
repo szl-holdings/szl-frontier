@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import type { OllamaResult } from "../../ai/ollama-client.ts";
+import { completeOllama, ollamaAdmission, type OllamaResult } from "../../ai/ollama-client.ts";
+import { readRunEnvelope, stateBadge } from "./run-view.ts";
 import { createMemoryStore } from "./store.ts";
 import { STALE_AFTER_MS, executeRun, type EngineDeps } from "./engine.ts";
 import { RUN_SCHEMA, guarded, handleCancel, handleCreate, handleGet, handleList, type HttpDeps } from "./http.ts";
@@ -18,6 +19,7 @@ function harness(user: HttpDeps["user"] = OP, allowlist = ALLOW) {
     store,
     now: () => clock,
     newId: () => `run-${++n}`,
+    admission: () => null,
     complete: async (): Promise<OllamaResult> => ({ ok: false, code: "NO_API_KEY", error: "x", attempts: 0 }),
   };
   const deps: HttpDeps = { engine, user, allowlist, schedule: (id) => scheduled.push(id) };
@@ -121,8 +123,8 @@ test("get returns the run with steps, receipts and a chain check", async () => {
   assert.deepEqual(run.steps, []);
   assert.equal((run.receipts as unknown[]).length, 1);
   assert.deepEqual(run.chain, { ok: true });
-  assert.equal(run.callsUsed, 1);
-  assert.equal(run.maxCalls, 200);
+  assert.equal(run.callsUsed, 0);
+  assert.equal(run.maxCalls, 10);
 });
 
 test("another operator's run reads as 404, for get and cancel", async () => {
@@ -188,4 +190,77 @@ test("list and get report how many code steps were not executed", async () => {
   ]);
   assert.equal((body(await handleList(h.deps)).runs as Body[])[0].deferredSteps, 1);
   assert.equal((body(await handleGet(h.deps, id)).run as Body).deferredSteps, 1);
+});
+
+test("a disabled model route stays readable but never schedules work", async () => {
+  const h = harness();
+  h.engine.admission = () => "CLOUD_DISABLED";
+  assert.equal(body(await handleList(h.deps)).canStart, false);
+  const refused = await handleCreate(h.deps, { task: "review" });
+  assert.equal(refused.status, 503);
+  assert.equal(body(refused).error, "MODEL_DISABLED");
+  assert.equal(h.scheduled.length, 0);
+  assert.equal(await h.store.countActive(OP.id), 0);
+});
+
+test("retries with the same operator and request key schedule a single consultation", async () => {
+  const h = harness();
+  const data = {task: "draft", requestId: "test-idempotency-key-1"};
+  const results = await Promise.all([handleCreate(h.deps, data),handleCreate(h.deps, data)]);
+  assert.deepEqual(results.map(r => r.status).sort(), [200,202]);
+  assert.equal(h.scheduled.length, 1);
+  assert.equal((body(results[0]).run as Body).id, (body(results[1]).run as Body).id);
+  assert.equal((await handleCreate(h.deps, {...data,task: "changed"})).status, 409);
+  assert.equal((await handleCreate(h.deps, {...data,requestId:"test-idempotency-key-2"})).status, 202);
+  assert.equal(h.scheduled.length, 2);
+});
+
+test("a retried code request keeps one reviewed proposal from the chat client to the Runs panel", async () => {
+  const h = harness();
+  const env = { OLLAMA_BASE_URL: "http://127.0.0.1:11434", SZL_ORCHESTRATOR_ALLOW_CLOUD: "1" };
+  const request = { task: "Propose a range check. Answer in one sentence.", requestId: "same-submission-1234" };
+  const proposal = "Return age >= 0 && age < 90000. Check both endpoints.";
+  const replies = [
+    JSON.stringify({ steps: [{ kind: "code", instruction: "Propose a range check and tests." }] }),
+    proposal,
+    JSON.stringify({ verdict: "AGREE", reasons: ["Both boundaries covered."] }),
+  ];
+  const models: string[] = [];
+  h.engine.admission = () => ollamaAdmission(env);
+  h.engine.complete = (req, beforeAttempt) => completeOllama(req, {
+    env, beforeAttempt,
+    fetch: async (url, init) => {
+      assert.equal(url, env.OLLAMA_BASE_URL + "/api/chat");
+      const { model, messages, think, options } = JSON.parse(String(init?.body));
+      const index = models.push(model) - 1;
+      assert.equal(think, index === 2 ? false : undefined);
+      if (index === 2) assert.equal(options.num_predict, 1024);
+      if (index === 0) assert.deepEqual(JSON.parse(messages[1].content), { task: request.task });
+      if (index === 2) {
+        const transcript = JSON.parse(messages[1].content);
+        assert.equal(transcript.steps[0].output, proposal);
+        assert.equal(transcript.steps[0].executed, false);
+      }
+      return Response.json({ model, message: { role: "assistant", content: replies[index] }, done: true, done_reason: "stop" });
+    },
+  });
+  assert.equal((await handleCreate(h.deps, request)).status, 202);
+  const id = h.scheduled[0];
+  await executeRun(h.engine, id);
+  const replay = await handleCreate(h.deps, request);
+  assert.equal(replay.status, 200);
+  assert.deepEqual(h.scheduled, [id]);
+  assert.deepEqual(models, ["kimi-k3.1-pro:cloud", "kimi-k3.1-pro:cloud", "nemotron-3.5-super:cloud"]);
+  const run = readRunEnvelope(replay.body)?.run;
+  assert.ok(run);
+  assert.deepEqual(run, readRunEnvelope((await handleGet(h.deps, id)).body)?.run);
+  assert.equal(run.callsUsed, 3);
+  assert.equal(run.state, "PROPOSED");
+  assert.equal(stateBadge(run.state, run.failureCode).tone, "pending");
+  assert.equal(run.steps[0].output, proposal);
+  assert.equal(run.executed, false);
+  assert.equal(run.steps[0].executed, false);
+  assert.equal(run.chain.ok, true);
+  assert.equal(run.receipts.length, 4);
+  assert.equal(JSON.stringify(run.receipts).includes(proposal), false);
 });

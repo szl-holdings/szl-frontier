@@ -3,6 +3,7 @@
 export const RUN_SCHEMA = "szl.frontier.orchestrator-run/v1";
 
 export type RunSummary = {
+  executed: false;
   id: string;
   task: string;
   target: string;
@@ -17,6 +18,7 @@ export type RunSummary = {
   deferredSteps?: number;
 };
 export type RunStep = {
+  executed: false;
   index: number;
   kind: "analysis" | "code";
   instruction: string;
@@ -28,7 +30,7 @@ export type RunDetail = RunSummary & {
   receipts: { kind: string; digestSha256: string }[];
   chain: { ok: boolean };
 };
-export type RunEnvelope = { error?: string; run?: RunDetail; runs?: RunSummary[] };
+export type RunEnvelope = { canStart?: boolean; error?: string; run?: RunDetail; runs?: RunSummary[] };
 
 /** Accept a server reply only when it carries the non-authorizing envelope. */
 export function readRunEnvelope(input: unknown): RunEnvelope | null {
@@ -43,6 +45,8 @@ const REFUSALS: Record<string, string> = {
   UNAUTHENTICATED: "Sign in to start or view runs.",
   NOT_OPERATOR: "Your account is not on the operator list for the orchestrator.",
   CROSS_SITE_BLOCKED: "This request came from another site and was blocked.",
+  MODEL_DISABLED: "Model requests are disabled. You can still read existing runs.",
+  REQUEST_CONFLICT: "This submission ID already belongs to another task.",
   RUN_LIMIT: "You already have two runs in progress. Wait for one to finish or cancel it.",
   TASK_EMPTY: "Enter a task first.",
   TASK_TOO_LONG: "The task is too long. Keep it under 4,000 characters.",
@@ -59,6 +63,9 @@ export function refusalMessage(status: number, code: string | null | undefined):
 
 const FAILURES: Record<string, string> = {
   INTERRUPTED: "interrupted, the run stopped responding",
+  MODEL_DISABLED: "model requests are disabled",
+  MODEL_CLOUD_DISABLED: "cloud requests are disabled",
+  MODEL_BAD_ENDPOINT: "the provider endpoint is unavailable",
   MODEL_NO_API_KEY: "the model key is not configured",
   MODEL_HTTP_STATUS: "the model provider refused the request",
   MODEL_TIMEOUT: "the model provider timed out",
@@ -85,6 +92,8 @@ export function stateBadge(
   deferredSteps = 0,
 ): { label: string; tone: BadgeTone } {
   switch (state) {
+    case "PROPOSED":
+      return { label: "Reviewed proposal · unexecuted", tone: "pending" };
     case "COMPLETE":
       // The reviewer agreed, but code steps were only planned: never show that as done.
       return deferredSteps > 0
@@ -109,6 +118,7 @@ export function isActiveState(state: string): boolean {
 }
 
 export function stepNote(state: string): string | null {
+  if (state === "PROPOSED") return "Proposal only. No code has run.";
   if (state === "DEFERRED_NO_WORKER") return "Not executed: code worker not yet available";
   if (state === "PENDING") return "Waiting";
   if (state === "FAILED") return "Failed";

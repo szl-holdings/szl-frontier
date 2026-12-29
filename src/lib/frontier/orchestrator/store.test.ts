@@ -164,3 +164,51 @@ test("sql: the store creates its own schema once, on first use, on an empty data
   assert.equal(await store.countActive("op1"), 0);
   assert.equal(ddl, 2); // one statement per table, each sent once across both calls
 });
+
+for (const [name, make] of backends) {
+  test(name + " refuses all late step writes and partial plans", async () => {
+    const store = await make();
+    const when = "2026-12-28T10:00:00.000Z";
+    await store.createRun(run("a", "op1", when));
+    const step = steps("a")[0];
+    await assert.rejects(store.putSteps("a", [step, step]));
+    assert.deepEqual(await store.getSteps("a"), []);
+    await store.putSteps("a", steps("a"));
+    await store.updateRun("a", {state: "CANCELLED"});
+    await assert.rejects(store.updateStep("a", 0, {state: "DONE", output: "late"}));
+    await assert.rejects(store.putSteps("a", [step]));
+    assert.deepEqual(await store.getSteps("a"), steps("a"));
+  });
+}
+
+for (const [name, make] of backends) {
+  test(name + " claims once and treats a proposal as terminal", async () => {
+    const store = await make();
+    const when = "2026-12-28T10:00:00.000Z";
+    await store.createRun(run("a", "op1", when));
+    const claims = await Promise.all([store.claimRun("a", when), store.claimRun("a", when)]);
+    assert.equal(claims.filter(Boolean).length, 1);
+    await store.updateRunIfActive("a", { state: "PROPOSED" });
+    assert.equal(await store.countActive("op1"), 0);
+    assert.equal(await store.updateRunIfActive("a", { state: "COMPLETE" }), false);
+  });
+}
+
+for (const [name, make] of backends) {
+  test(name + " commits output and receipt together and refuses a late result", async () => {
+    const store = await make();
+    const when = "2026-12-28T10:00:00.000Z";
+    await store.createRun(run("a","op1",when,"WORKING"));
+    await store.putSteps("a",steps("a"));
+    const {chainReceipt} = await import("./receipt-chain.ts");
+    const link = await chainReceipt({kind:"orchestrator-proposal",body:{executed:false},producedAt:when,prev:null});
+    const proposal = {...steps("a")[1],state:"PROPOSED" as const, output:"draft"};
+    assert.equal(await store.commitStep("a",proposal,[link],when),true);
+    assert.equal((await store.getSteps("a"))[1].output, "draft");
+    assert.deepEqual((await store.getRun("a"))?.receipts,[link]);
+    await store.updateRun("a",{state:"CANCELLED"});
+    assert.equal(await store.commitStep("a",{...proposal,index:0},[],when),false);
+    assert.equal((await store.getSteps("a"))[0].output,null);
+    assert.deepEqual((await store.getRun("a"))?.receipts,[link]);
+  });
+}

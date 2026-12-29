@@ -32,12 +32,16 @@ export const OLLAMA_POLICY = Object.freeze({
 export type OllamaMsg = { role: "system" | "user" | "assistant"; content: string };
 export type OllamaRequest = {
   model: string;
+  /** Reserve the bounded response for the verdict when the reviewer supports this option. */
+  think?: false;
   messages: OllamaMsg[];
   maxTokens: number;
   temperature: number;
 };
 
 export type OllamaErrorCode =
+  | "CLOUD_DISABLED"
+  | "BAD_ENDPOINT"
   | "NO_API_KEY"
   | "TIMEOUT"
   | "DEADLINE"
@@ -51,6 +55,8 @@ export type OllamaCompletionReceipt = {
   schema: typeof OLLAMA_COMPLETION_SCHEMA;
   model: string;
   providerModel: string | null;
+  transport: "hosted" | "loopback";
+  inferenceLocation: "unverified";
   requestSha256: string;
   responseSha256: string;
   finishReason: "stop";
@@ -70,6 +76,7 @@ export type OllamaResult = OllamaOk | OllamaErr;
 
 export type OllamaDeps = {
   env?: Record<string, string | undefined>;
+  beforeAttempt?: () => Promise<void>;
   fetch?: typeof fetch;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
@@ -85,8 +92,45 @@ function isAbort(err: unknown): boolean {
   return name === "TimeoutError" || name === "AbortError";
 }
 
+const MAX_RESPONSE_BYTES = 1_000_000;
+
+async function readReply(response: Response): Promise<unknown> {
+  const declared = response.headers.get("content-length");
+  if (!response.body || (declared !== null &&
+      (!/^\d+$/.test(declared) || Number(declared) > MAX_RESPONSE_BYTES))) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new Error("BAD_RESPONSE");
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let remaining = MAX_RESPONSE_BYTES;
+  let raw = "";
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      remaining -= value.byteLength;
+      if (remaining < 0) throw new Error("BAD_RESPONSE");
+      raw += decoder.decode(value, { stream: true });
+    }
+    return JSON.parse(raw + decoder.decode());
+  } finally {
+    await reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
+}
+
 function safeToken(value: unknown): string {
   return typeof value === "string" && /^[a-z_]{1,32}$/.test(value) ? value : "missing";
+}
+
+// A local daemon may bill a cloud request. A URL or API key never authorizes spending.
+export function ollamaAdmission(env: Record<string, string | undefined>) {
+  if (env.SZL_ORCHESTRATOR_ALLOW_CLOUD !== "1") return "CLOUD_DISABLED";
+  const base = (env.OLLAMA_BASE_URL?.trim() || OLLAMA_DEFAULT_BASE_URL).replace(/\/+$/, "");
+  if (base === OLLAMA_DEFAULT_BASE_URL) return env.OLLAMA_API_KEY?.trim() ? null : "NO_API_KEY";
+  if (!/^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):[1-9]\d{0,4}$/.test(base)) return "BAD_ENDPOINT";
+  return Number(base.split(":").at(-1)) <= 65535 ? null : "BAD_ENDPOINT";
 }
 
 export async function completeOllama(
@@ -101,15 +145,14 @@ export async function completeOllama(
     error,
     attempts,
   });
-  if (!apiKey) {
-    return fail(
-      "NO_API_KEY",
-      "AI is unavailable in this environment: OLLAMA_API_KEY is not configured",
-      0,
-    );
-  }
+  const refusal = ollamaAdmission(env);
+  if (refusal) return fail(refusal, "Model transport unavailable under current policy", 0);
   const base = (env.OLLAMA_BASE_URL?.trim() || OLLAMA_DEFAULT_BASE_URL).replace(/\/+$/, "");
   const url = `${base}/api/chat`;
+  const hosted = base === OLLAMA_DEFAULT_BASE_URL;
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (hosted) headers.Authorization = `Bearer ${apiKey}`;
+  const wireModel = hosted || req.model.endsWith(":cloud") ? req.model : req.model + ":cloud";
   const policy = OLLAMA_POLICY;
   const fetchImpl = deps.fetch ?? globalThis.fetch;
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
@@ -118,9 +161,10 @@ export async function completeOllama(
 
   // The exact bytes sent are the bytes hashed into the receipt.
   const requestText = stableCanonical({
-    model: req.model,
+    model: wireModel,
     messages: req.messages,
     stream: false,
+    ...(req.think === false ? { think: false } : {}),
     options: { temperature: req.temperature, num_predict: req.maxTokens },
   });
   const requestSha256 = await sha256Hex(requestText);
@@ -132,7 +176,10 @@ export async function completeOllama(
     if (remaining <= 0) {
       return fail("DEADLINE", "AI request exceeded its total time budget", attempt - 1);
     }
-    const timeoutMs = Math.min(policy.attemptTimeoutMs, remaining);
+    // Admission failures must propagate to the engine without a transport retry.
+    await deps.beforeAttempt?.();
+    const timeoutMs = Math.min(policy.attemptTimeoutMs, deadline - now());
+    if (timeoutMs <= 0) return fail("DEADLINE", "Request deadline elapsed", attempt - 1);
     const signal = AbortSignal.timeout(timeoutMs);
 
     let reason: string;
@@ -141,12 +188,13 @@ export async function completeOllama(
     try {
       const res = await fetchImpl(url, {
         method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
+        headers,
+        redirect: "manual",
         body: requestText,
         signal,
       });
       answered = true;
-      if (!res.ok) {
+      if (res.status !== 200) {
         await res.body?.cancel().catch(() => undefined);
         if (!isRetryableStatus(res.status)) {
           return fail("HTTP_STATUS", `AI provider returned HTTP ${res.status}`, attempt);
@@ -156,7 +204,7 @@ export async function completeOllama(
       } else {
         let body: unknown;
         try {
-          body = await res.json();
+          body = await readReply(res);
         } catch (err) {
           if (isAbort(err) || signal.aborted) {
             return fail("TIMEOUT", `AI provider timed out after ${timeoutMs} ms`, attempt);
@@ -165,7 +213,8 @@ export async function completeOllama(
         }
         const parsed = body as {
           model?: unknown;
-          message?: { content?: unknown };
+          error?: unknown;
+          message?: { role?: unknown; content?: unknown; tool_calls?: unknown; images?: unknown };
           done?: unknown;
           done_reason?: unknown;
         } | null;
@@ -179,11 +228,20 @@ export async function completeOllama(
         const content = parsed.message?.content;
         const text = typeof content === "string" ? content.trim() : "";
         if (!text) return fail("EMPTY", "AI provider returned no completion", attempt);
+        if (
+          (parsed.model !== wireModel && parsed.model !== req.model) ||
+          parsed.message?.role !== "assistant" || parsed.error != null ||
+          (parsed.message.images != null && !(Array.isArray(parsed.message.images) && parsed.message.images.length === 0)) ||
+          (parsed.message.tool_calls != null &&
+            !(Array.isArray(parsed.message.tool_calls) && parsed.message.tool_calls.length === 0)) ||
+          text.length > 16_384 || text.includes("\u0000")
+        ) return fail("BAD_RESPONSE", "Invalid model or assistant text", attempt);
         const payload: OllamaCompletionReceipt = {
           schema: OLLAMA_COMPLETION_SCHEMA,
           model: req.model,
-          providerModel:
-            typeof parsed.model === "string" && parsed.model.length <= 128 ? parsed.model : null,
+          providerModel: parsed.model as string,
+          transport: hosted ? "hosted" : "loopback",
+          inferenceLocation: "unverified",
           requestSha256,
           responseSha256: await sha256Hex(text),
           finishReason: "stop",

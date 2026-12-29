@@ -56,7 +56,7 @@ function summary(run: RunRecord, nowMs: number, steps: StepRecord[]): Record<str
     updatedAt: view.updatedAt,
     callsUsed: view.lease.callsUsed,
     maxCalls: view.lease.maxCalls,
-    // Code steps are planned but not executed in this phase; the UI must say so.
+    executed: false,
     deferredSteps: steps.filter((step) => step.state === "DEFERRED_NO_WORKER").length,
   };
 }
@@ -71,6 +71,7 @@ async function detail(deps: HttpDeps, run: RunRecord): Promise<Record<string, un
       instruction: step.instruction,
       state: step.state,
       output: step.output,
+      executed: false,
     })),
     receipts: run.receipts,
     chain: await verifyChain(run.receipts),
@@ -81,7 +82,8 @@ export async function handleCreate(deps: HttpDeps, body: unknown): Promise<HttpR
   const who = gate(deps);
   if ("status" in who) return who;
   if (!body || typeof body !== "object" || Array.isArray(body)) return refuse(400, "INVALID_BODY");
-  const { task, target, ...rest } = body as { task?: unknown; target?: unknown };
+  const { task, target, requestId, ...rest } = body as { task?: unknown; target?: unknown; requestId?: unknown };
+  if (requestId !== undefined && (typeof requestId !== "string" || !/^[a-zA-Z0-9_-]{16,80}$/.test(requestId))) return refuse(400, "INVALID_BODY");
   if (typeof task !== "string" || Object.keys(rest).length > 0) return refuse(400, "INVALID_BODY");
   if (target !== undefined && typeof target !== "string") return refuse(400, "INVALID_BODY");
 
@@ -89,11 +91,16 @@ export async function handleCreate(deps: HttpDeps, body: unknown): Promise<HttpR
     operatorId: who.user.id,
     operatorEmail: who.user.email ?? "",
     task,
+    requestId,
     target: target ?? ALLOWED_TARGETS[0],
   });
-  if (!started.ok) return refuse(started.code === "RUN_LIMIT" ? 429 : 400, started.code);
+  if (!started.ok) {
+    const status = { RUN_LIMIT: 429, MODEL_DISABLED: 503, REQUEST_CONFLICT: 409 };
+    return refuse(status[started.code as keyof typeof status] ?? 400, started.code);
+  }
+  if (started.replay) return { status: 200, body: envelope({ run: await detail(deps, started.run) }) };
   deps.schedule(started.run.id);
-  return { status: 202, body: envelope({ run: summary(started.run, deps.engine.now(), []) }) };
+  return { status: 202, body: envelope({ run: await detail(deps, started.run) }) };
 }
 
 export async function handleList(deps: HttpDeps): Promise<HttpResult> {
@@ -104,7 +111,7 @@ export async function handleList(deps: HttpDeps): Promise<HttpResult> {
   const steps = await Promise.all(runs.map((run) => deps.engine.store.getSteps(run.id)));
   return {
     status: 200,
-    body: envelope({ runs: runs.map((run, i) => summary(run, nowMs, steps[i])) }),
+    body: envelope({ canStart: deps.engine.admission() === null, runs: runs.map((run, i) => summary(run, nowMs, steps[i])) }),
   };
 }
 

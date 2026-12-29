@@ -50,3 +50,9 @@ test("a completed run with unexecuted code steps is not shown as plainly complet
   assert.deepEqual(stateBadge("COMPLETE", null, 0), { label: "Complete", tone: "allow" });
   assert.deepEqual(stateBadge("DISPUTED", null, 2), { label: "Disputed by reviewer", tone: "deny" });
 });
+
+test("a reviewed proposal remains distinct from executed work", () => {
+  assert.equal(stateBadge("PROPOSED", null).tone, "pending");
+  assert.equal(isActiveState("PROPOSED"), false);
+  assert.equal(stepNote("PROPOSED"), "Proposal only. No code has run.");
+});
