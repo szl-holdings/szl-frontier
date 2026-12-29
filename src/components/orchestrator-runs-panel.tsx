@@ -8,7 +8,10 @@ import {
   isActiveState,
   readRunEnvelope,
   refusalMessage,
-  stateBadge,
+  reviewBadge,
+  sameSnapshot,
+  pollDelay,
+  evidenceLabel,
   stepNote,
   type RunDetail,
   type RunEnvelope,
@@ -16,7 +19,6 @@ import {
 } from "@/lib/frontier/orchestrator/run-view";
 
 const RUNS_URL = "/api/orchestrator/runs";
-const POLL_MS = 3_000;
 const MAX_TASK_CHARS = 4_000;
 
 type Reply = { ok: true; data: RunEnvelope } | { ok: false; message: string; status: number };
@@ -60,37 +62,64 @@ export function OrchestratorRunsPanel() {
   const [tick, setTick] = useState(0);
   const reload = () => setTick((n) => n + 1);
 
+  const [readError, setReadError] = useState<string | null>(null);
   useEffect(() => {
     let active = true;
+    let failures = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    function scheduleRead(delay: number | null) {
+      if (active && delay !== null) timer = setTimeout(load, delay);
+    }
+    function unavailable(message: string, status: number) {
+      setCanStart(null);
+      setDetail(null);
+      if (status === 401 || status === 403) {
+        setBlocked(message);
+        setRuns([]);
+        return;
+      }
+      setReadError(message);
+      scheduleRead(pollDelay(++failures, false));
+    }
     async function load() {
       const list = await call(RUNS_URL);
       if (!active) return;
-      if (!list.ok) {
-        setCanStart(null);
-        // Signed out or not an operator: say so once and stop asking.
-        if (list.status === 401 || list.status === 403) setBlocked(list.message);
-        else setNotice(list.message);
-        return;
-      }
+      if (!list.ok) return unavailable(list.message, list.status);
+      if (!Array.isArray(list.data.runs)) return unavailable("Run list unavailable.", 0);
+      const rows = list.data.runs;
       setBlocked(null);
       setCanStart(list.data.canStart === true);
-      setRuns(list.data.runs ?? []);
-      if (!openId) return;
-      const one = await call(`${RUNS_URL}/${encodeURIComponent(openId)}`);
-      if (active && one.ok && one.data.run) setDetail(one.data.run);
+      setRuns(rows);
+      const row = rows.find((run) => run.id === openId);
+      if (row && openId) {
+        const one = await call(`${RUNS_URL}/${encodeURIComponent(openId)}`);
+        if (!active) return;
+        if (!one.ok) {
+          if (one.status === 404) {
+            setDetail(null);
+            setOpenId(null);
+            setNotice(one.message);
+            return;
+          }
+          return unavailable(one.message, one.status);
+        }
+        const next = one.data.run ?? null;
+        if (!sameSnapshot(row, next)) return unavailable("Run changed. Refreshing details.", 0);
+        setDetail(next);
+      } else {
+        setDetail(null);
+        if (openId) setOpenId(null);
+      }
+      failures = 0;
+      setReadError(null);
+      scheduleRead(pollDelay(0, rows.some((run) => isActiveState(run.state))));
     }
     void load();
     return () => {
       active = false;
+      if (timer !== undefined) clearTimeout(timer);
     };
   }, [openId, tick]);
-
-  const anyActive = runs.some((run) => isActiveState(run.state));
-  useEffect(() => {
-    if (!anyActive || blocked) return;
-    const timer = setInterval(() => setTick((n) => n + 1), POLL_MS);
-    return () => clearInterval(timer);
-  }, [anyActive, blocked]);
 
   async function submit() {
     if (!canStart) return;
@@ -175,12 +204,17 @@ export function OrchestratorRunsPanel() {
                 {notice}
               </p>
             ) : null}
-            {runs.length === 0 ? (
+            {readError ? (
+              <div role="alert" className="space-y-2 text-sm text-deny">
+                <p>{readError} Retrying automatically.</p>
+                <Button size="sm" variant="secondary" onClick={reload}>Retry now</Button>
+              </div>
+            ) : runs.length === 0 ? (
               <p className="text-sm text-muted">No runs yet.</p>
             ) : (
               <ul className="space-y-2">
                 {runs.map((run) => {
-                  const badge = stateBadge(run.state, run.failureCode, run.deferredSteps ?? 0);
+                  const badge = reviewBadge(run);
                   const open = openId === run.id;
                   return (
                     <li
@@ -212,7 +246,7 @@ export function OrchestratorRunsPanel() {
                           </Button>
                         ) : null}
                       </div>
-                      {open ? <RunDetails detail={detail?.id === run.id ? detail : null} /> : null}
+                      {open ? <RunDetails detail={sameSnapshot(run, detail) ? detail : null} /> : null}
                     </li>
                   );
                 })}
@@ -229,7 +263,9 @@ function RunDetails({ detail }: { detail: RunDetail | null }) {
   if (!detail) return <p className="mt-3 text-sm text-muted">Loading details</p>;
   return (
     <div className="mt-3 space-y-3 border-t border-border pt-3">
-      {detail.steps.length === 0 ? (
+      {!detail.chain.ok || detail.evidence === "MISMATCH" ? (
+        <p role="alert" className="text-sm text-deny">The stored run and receipts disagree. Outputs are hidden.</p>
+      ) : detail.steps.length === 0 ? (
         <p className="text-sm text-muted">No plan was recorded for this run.</p>
       ) : (
         <ol className="space-y-3">
@@ -252,7 +288,7 @@ function RunDetails({ detail }: { detail: RunDetail | null }) {
           })}
         </ol>
       )}
-      {detail.verdict ? (
+      {detail.chain.ok && detail.evidence !== "MISMATCH" && detail.verdict ? (
         <div className="text-sm">
           <div className="font-mono text-[11px] text-subtle">Reviewer verdict (advisory)</div>
           <p>{detail.verdict}</p>
@@ -269,7 +305,7 @@ function RunDetails({ detail }: { detail: RunDetail | null }) {
       ) : null}
       <p className="font-mono text-[11px] text-subtle">
         {detail.receipts.length} {detail.receipts.length === 1 ? "receipt" : "receipts"} ·{" "}
-        {detail.chain.ok ? "chain verified" : "chain check failed"} · {detail.callsUsed} of{" "}
+        {evidenceLabel(detail)} · {detail.callsUsed} of{" "}
         {detail.maxCalls} model calls
       </p>
     </div>

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { isActiveState, readRunEnvelope, refusalMessage, stateBadge, stepNote } from "./run-view.ts";
+import { sameSnapshot, pollDelay, type RunDetail, isActiveState, readRunEnvelope, refusalMessage, stateBadge, stepNote } from "./run-view.ts";
 
 const envelope = (extra: Record<string, unknown>) => ({ schema: "szl.frontier.orchestrator-run/v1", productionAuthorization: false, authority: "NONE", ...extra });
 
@@ -55,4 +55,26 @@ test("a reviewed proposal remains distinct from executed work", () => {
   assert.equal(stateBadge("PROPOSED", null).tone, "pending");
   assert.equal(isActiveState("PROPOSED"), false);
   assert.equal(stepNote("PROPOSED"), "Proposal only. No code has run.");
+});
+
+test("an earlier proposal is never rendered under a refreshed mismatch or different receipt", () => {
+  const run: RunDetail = {
+    id: "r", task: "test", target: "example", state: "PROPOSED", failureCode: null,
+    verdict: "AGREE", reviewReasons: [], createdAt: "t", updatedAt: "t", callsUsed: 3,
+    maxCalls: 10, executed: false, steps: [], receipts: [], chain: {ok:true},
+    evidence: "MATCHED", latestReceipt: "a".repeat(64),
+  };
+  assert.equal(sameSnapshot(run, run), true);
+  assert.equal(sameSnapshot({...run, evidence:"MISMATCH"}, run), false);
+  assert.equal(sameSnapshot({...run, latestReceipt:"b".repeat(64)}, run), false);
+  assert.equal(sameSnapshot({...run, updatedAt:"later"}, run), false);
+  assert.equal(sameSnapshot(run, null), false);
+});
+
+test("transient refresh failures back off and recover even with an empty list", () => {
+  assert.equal(pollDelay(0, false), null);
+  assert.equal(pollDelay(1, false), 3000);
+  assert.equal(pollDelay(2, true), 6000);
+  assert.equal(pollDelay(40, false), 30000);
+  assert.equal(pollDelay(0, true), 3000);
 });

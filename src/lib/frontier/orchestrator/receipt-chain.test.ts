@@ -39,3 +39,10 @@ test("a link that names the wrong previous digest is caught", async () => {
 test("empty chain verifies", async () => {
   assert.deepEqual(await verifyChain([]), { ok: true });
 });
+
+test("unreadable or authorizing envelopes fail the check without crashing history", async () => {
+  const a = await chainReceipt({ kind: "orchestrator-plan", body: { x: 1 }, prev: null });
+  for (const link of [null, {...a, payload: null}, {...a, authority:"OWNER"}, {...a, productionAuthorization:true}]) {
+    assert.deepEqual(await verifyChain([link as unknown as typeof a]), {ok:false,index:0,code:"MALFORMED_LINK"});
+  }
+});

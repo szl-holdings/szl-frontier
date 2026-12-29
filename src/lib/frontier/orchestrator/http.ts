@@ -4,7 +4,7 @@
  * src/routes/api/orchestrator/ only resolve the session and call these.
  */
 import { isOperator, type OperatorBinding } from "../../auth/operators.ts";
-import { verifyChain } from "./receipt-chain.ts";
+import { reviewEvidence, verifyChain, type ReviewEvidence } from "./receipt-chain.ts";
 import {
   ALLOWED_TARGETS,
   cancelRun,
@@ -42,7 +42,7 @@ function gate(deps: HttpDeps): { user: HttpUser } | HttpResult {
   return { user: deps.user };
 }
 
-function summary(run: RunRecord, nowMs: number, steps: StepRecord[]): Record<string, unknown> {
+function summary(run: RunRecord, nowMs: number, steps: StepRecord[], evidence: ReviewEvidence): Record<string, unknown> {
   const view = withStaleCheck(run, nowMs);
   return {
     id: view.id,
@@ -50,8 +50,10 @@ function summary(run: RunRecord, nowMs: number, steps: StepRecord[]): Record<str
     target: view.target,
     state: view.state,
     failureCode: view.failureCode,
-    verdict: view.verdict,
-    reviewReasons: view.reviewReasons,
+    evidence,
+    latestReceipt: evidence === "MISMATCH" ? null : run.receipts.at(-1)?.digestSha256 ?? null,
+    verdict: evidence === "MISMATCH" ? null : view.verdict,
+    reviewReasons: evidence === "MISMATCH" ? [] : view.reviewReasons,
     createdAt: view.createdAt,
     updatedAt: view.updatedAt,
     callsUsed: view.lease.callsUsed,
@@ -63,18 +65,20 @@ function summary(run: RunRecord, nowMs: number, steps: StepRecord[]): Record<str
 
 async function detail(deps: HttpDeps, run: RunRecord): Promise<Record<string, unknown>> {
   const steps = await deps.engine.store.getSteps(run.id);
+  const chain = await verifyChain(run.receipts);
+  const evidence = await reviewEvidence(run, steps, chain);
   return {
-    ...summary(run, deps.engine.now(), steps),
+    ...summary(run, deps.engine.now(), steps, evidence),
     steps: steps.map((step) => ({
       index: step.index,
       kind: step.kind,
       instruction: step.instruction,
       state: step.state,
-      output: step.output,
+      output: evidence === "MISMATCH" ? null : step.output,
       executed: false,
     })),
-    receipts: run.receipts,
-    chain: await verifyChain(run.receipts),
+    receipts: chain.ok && evidence !== "MISMATCH" ? run.receipts : [],
+    chain,
   };
 }
 
@@ -108,10 +112,14 @@ export async function handleList(deps: HttpDeps): Promise<HttpResult> {
   if ("status" in who) return who;
   const runs = await deps.engine.store.listRuns(who.user.id, LIST_LIMIT);
   const nowMs = deps.engine.now();
-  const steps = await Promise.all(runs.map((run) => deps.engine.store.getSteps(run.id)));
+  const summaries = await Promise.all(runs.map(async (run) => {
+    const steps = await deps.engine.store.getSteps(run.id);
+    const evidence = await reviewEvidence(run, steps, await verifyChain(run.receipts));
+    return summary(run, nowMs, steps, evidence);
+  }));
   return {
     status: 200,
-    body: envelope({ canStart: deps.engine.admission() === null, runs: runs.map((run, i) => summary(run, nowMs, steps[i])) }),
+    body: envelope({ canStart: deps.engine.admission() === null, runs: summaries }),
   };
 }
 

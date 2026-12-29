@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { completeOllama, ollamaAdmission, type OllamaResult } from "../../ai/ollama-client.ts";
-import { readRunEnvelope, stateBadge } from "./run-view.ts";
+import { evidenceLabel, readRunEnvelope, reviewBadge, stateBadge } from "./run-view.ts";
 import { createMemoryStore } from "./store.ts";
 import { STALE_AFTER_MS, executeRun, type EngineDeps } from "./engine.ts";
 import { RUN_SCHEMA, guarded, handleCancel, handleCreate, handleGet, handleList, type HttpDeps } from "./http.ts";
@@ -278,6 +278,100 @@ test("a retried code request keeps one reviewed proposal from the chat client to
   assert.equal(run.executed, false);
   assert.equal(run.steps[0].executed, false);
   assert.equal(run.chain.ok, true);
+  assert.equal(run.evidence, "MATCHED");
+  assert.match(evidenceLabel(run), /Unsigned/);
   assert.equal(run.receipts.length, 4);
   assert.equal(JSON.stringify(run.receipts).includes(proposal), false);
+});
+
+async function reviewed(verdict = "AGREE") {
+  const h = harness();
+  const texts = [
+    JSON.stringify({ steps: [{ kind: "code", instruction: "Draft one test" }] }),
+    "assert.equal(1, 1)",
+    JSON.stringify({ verdict, reasons: ["Synthetic review"] }),
+  ];
+  const env = { OLLAMA_BASE_URL: "http://127.0.0.1:11434", SZL_ORCHESTRATOR_ALLOW_CLOUD: "1" };
+  h.engine.complete = (req, beforeAttempt) => completeOllama(req, {
+    env, beforeAttempt,
+    fetch: async (_url, init) => Response.json({
+      model: JSON.parse(String(init?.body)).model,
+      message: { role: "assistant", content: texts.shift() }, done: true, done_reason: "stop",
+    }),
+  });
+  await handleCreate(h.deps, { task: "Draft a test" });
+  const [id] = h.scheduled;
+  await executeRun(h.engine, id);
+  const run = await h.store.getRun(id);
+  assert.ok(run);
+  const steps = await h.store.getSteps(id);
+  return { h, id, run, steps };
+}
+
+test("a changed result is withheld even with the original intact chain", async () => {
+  const { h, id, steps } = await reviewed();
+  h.store.getSteps = async () => [{ ...steps[0], output: "unreviewed change" }];
+  const reply = await handleGet(h.deps, id);
+  const detail = readRunEnvelope(reply.body)?.run;
+  assert.ok(detail);
+  assert.equal(detail.chain.ok, true);
+  assert.equal(detail.evidence, "MISMATCH");
+  assert.equal(detail.steps[0].output, null);
+  assert.equal(detail.verdict, null);
+  assert.deepEqual(detail.reviewReasons, []);
+  assert.doesNotMatch(JSON.stringify(reply.body), /unreviewed change/);
+  assert.match(evidenceLabel(detail), /mismatch/);
+  const listed = readRunEnvelope((await handleList(h.deps)).body)?.runs?.[0];
+  assert.ok(listed);
+  assert.equal(listed.evidence, "MISMATCH");
+  assert.equal(reviewBadge(listed).tone, "deny");
+  assert.equal(listed.verdict, null);
+});
+
+test("an empty or truncated receipt list cannot confirm a terminal result", async () => {
+  const { h, id, run } = await reviewed();
+  for (const count of [0, 1, 2, 3]) {
+    await h.store.updateRun(id, { receipts: run.receipts.slice(0, count) });
+    const detail = readRunEnvelope((await handleGet(h.deps, id)).body)?.run;
+    assert.equal(detail?.evidence, "MISMATCH");
+    assert.equal(detail?.steps[0].output, null);
+  }
+});
+
+test("abstention remains distinct from disagreement", async () => {
+  for (const verdict of ["ABSTAIN", "DISAGREE"]) {
+    const { h, id } = await reviewed(verdict);
+    const detail = readRunEnvelope((await handleGet(h.deps, id)).body)?.run;
+    assert.ok(detail);
+    assert.equal(detail.evidence, "MATCHED");
+    assert.equal(reviewBadge(detail).tone, verdict === "ABSTAIN" ? "pending" : "deny");
+  }
+});
+
+test("an operator can see a queued run without implying a review", async () => {
+  const h = harness();
+  const detail = readRunEnvelope((await handleCreate(h.deps, {task:"test"})).body)?.run;
+  assert.ok(detail);
+  assert.equal(detail.evidence, "INCOMPLETE");
+  assert.equal(evidenceLabel(detail), "No receipts yet.");
+});
+
+test("changes to the review, call count or requested task invalidate the displayed result", async () => {
+  const { h, id, run, steps } = await reviewed();
+  const mismatches = [
+    { task: "other" }, { target: "other" }, { state: "COMPLETE" as const },
+    { verdict: "DISAGREE" as const }, { reviewReasons: ["edited"] },
+    { lease: { ...run.lease, callsUsed: 4 } },
+    { receipts: [...run.receipts, run.receipts[3]] },
+    { receipts: run.receipts.map((r, i) => i === 1 ? {...r, kind: "orchestrator-analysis" as const} : r) },
+  ];
+  for (const change of mismatches) {
+    h.store.getRun = async () => ({...run, ...change});
+    assert.equal(readRunEnvelope((await handleGet(h.deps, id)).body)?.run?.evidence, "MISMATCH");
+  }
+  h.store.getRun = async () => run;
+  for (const change of [{runId:"other"}, {index:2}, {instruction:"other"}, {state:"DONE" as const}]) {
+    h.store.getSteps = async () => [{...steps[0], ...change}];
+    assert.equal(readRunEnvelope((await handleGet(h.deps, id)).body)?.run?.evidence, "MISMATCH");
+  }
 });

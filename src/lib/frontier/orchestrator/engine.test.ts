@@ -1,8 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import type { OllamaRequest, OllamaResult } from "../../ai/ollama-client.ts";
-import { sealReceipt } from "../receipt-envelope.ts";
-import { verifyChain } from "./receipt-chain.ts";
+import { ollamaRequestText, type OllamaRequest, type OllamaResult } from "../../ai/ollama-client.ts";
+import { sealReceipt, sha256Hex } from "../receipt-envelope.ts";
+import { verifyChain, reviewEvidence, chainReceipt, type ChainLink } from "./receipt-chain.ts";
 import { createMemoryStore } from "./store.ts";
 import {
   MAX_ACTIVE_RUNS,
@@ -24,17 +24,17 @@ const MIXED = JSON.stringify({ steps: [{ kind: "analysis", instruction: "compare
 const PATCH = "+assert.equal(retryCount, 2);";
 const AGREE = JSON.stringify({ verdict: "AGREE", reasons: ["sound"] });
 
-async function ok(text: string): Promise<OllamaResult> {
+async function ok(text: string, req: OllamaRequest): Promise<OllamaResult> {
   const receipt = await sealReceipt({
     kind: "completion",
     payload: {
       schema: "szl.frontier.ollama-completion/v1" as const,
-      model: "m",
-      providerModel: "m",
+      model: req.model,
+      providerModel: req.model,
       transport: "hosted" as const,
       inferenceLocation: "unverified" as const,
-      requestSha256: "a".repeat(64),
-      responseSha256: "b".repeat(64),
+      requestSha256: await sha256Hex(ollamaRequestText(req, true)),
+      responseSha256: await sha256Hex(text),
       finishReason: "stop" as const,
       latencyMs: 1,
       attempts: 1,
@@ -63,7 +63,7 @@ function harness(replies: Reply[], over: Partial<EngineDeps> = {}) {
       const reply = replies[calls.length - 1];
       if (reply === undefined) throw new Error("unexpected model call");
       const value = typeof reply === "function" ? await reply(req) : reply;
-      return typeof value === "string" ? ok(value) : value;
+      return typeof value === "string" ? ok(value, req) : value;
     },
     ...over,
   };
@@ -435,4 +435,78 @@ test("a lost write acknowledgement preserves proposal evidence", async () => {
     "orchestrator-plan", "orchestrator-proposal", "orchestrator-close",
   ]);
   assert.deepEqual(await verifyChain(run.receipts), { ok: true });
+});
+
+test("every result must match the producing model and the independent review", async () => {
+  const h = harness([MIXED, ANSWER, PATCH, AGREE]);
+  const id = await started(h);
+  await executeRun(h.deps, id);
+  const run = await h.store.getRun(id);
+  assert.ok(run);
+  const steps = await h.store.getSteps(id);
+  const verify = async (receipts: ChainLink[]) =>
+    reviewEvidence({ ...run, receipts }, steps, await verifyChain(receipts));
+  assert.equal(await verify(run.receipts), "MATCHED");
+  for (const [index, change] of [
+    [1, {model: "different-worker"}],
+    [2, {executed: true}],
+    [2, {stepIndex: 0}],
+    [3, {model: "KIMI-K3.1-PRO:cloud"}],
+    [3, {model: "unrelated-reviewer"}],
+    [3, {completionDigestSha256: "a".repeat(64)}],
+    [2, {completion: (run.receipts[1].payload.body as Record<string, unknown>).completion,
+      completionDigestSha256: (run.receipts[1].payload.body as Record<string, unknown>).completionDigestSha256}],
+    [3, {completionDigestSha256: "0".repeat(64)}],
+    [4, {callsUsed: 8}],
+  ] as const) {
+    const receipts: ChainLink[] = [];
+    for (const [i, link] of run.receipts.entries()) {
+      const body = link.payload.body as Record<string, unknown>;
+      receipts.push(await chainReceipt({
+        prev: receipts.at(-1) ?? null, kind: link.kind,
+        body: i === index ? { ...body, ...change } : body,
+      }));
+    }
+    assert.equal((await verifyChain(receipts)).ok, true);
+    assert.equal(await verify(receipts), "MISMATCH");
+  }
+});
+
+test("legacy plans with deferred code and no target remain readable but incomplete", async () => {
+  const h = harness([MIXED, ANSWER, PATCH, AGREE]);
+  const id = await started(h);
+  await executeRun(h.deps, id);
+  const run = await h.store.getRun(id);
+  assert.ok(run);
+  const steps = await h.store.getSteps(id);
+  steps[1] = {...steps[1], state: "DEFERRED_NO_WORKER", output: null};
+  const receipts: ChainLink[] = [];
+  for (const link of run.receipts.filter(link => link.kind !== "orchestrator-proposal")) {
+    const body = { ...link.payload.body as Record<string, unknown> };
+    delete body.target;
+    delete body.completion;
+    receipts.push(await chainReceipt({kind: link.kind, prev: receipts.at(-1) ?? null, body}));
+  }
+  assert.equal(await reviewEvidence({...run, receipts}, steps, await verifyChain(receipts)), "INCOMPLETE");
+});
+
+test("a separate review of different outputs cannot confirm this proposal", async () => {
+  const left = harness([MIXED, ANSWER, PATCH, AGREE]);
+  const right = harness([MIXED, ANSWER, "+assert.fail()", AGREE]);
+  const id = await started(left);
+  const otherId = await started(right);
+  await executeRun(left.deps, id);
+  await executeRun(right.deps, otherId);
+  const run = await left.store.getRun(id);
+  const other = await right.store.getRun(otherId);
+  assert.ok(run && other);
+  const steps = await left.store.getSteps(id);
+  const receipts: ChainLink[] = [];
+  for (const [i, link] of run.receipts.entries()) {
+    const body = link.kind === "orchestrator-review" ? other.receipts[i].payload.body : link.payload.body;
+    receipts.push(await chainReceipt({kind: link.kind, prev: receipts.at(-1) ?? null, body}));
+  }
+  const chain = await verifyChain(receipts);
+  assert.equal(chain.ok, true);
+  assert.equal(await reviewEvidence({...run, receipts}, steps, chain), "MISMATCH");
 });
