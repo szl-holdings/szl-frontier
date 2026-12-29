@@ -18,6 +18,7 @@ function harness(user: HttpDeps["user"] = OP, allowlist = ALLOW) {
     store,
     now: () => clock,
     newId: () => `run-${++n}`,
+    admission: () => null,
     complete: async (): Promise<OllamaResult> => ({ ok: false, code: "NO_API_KEY", error: "x", attempts: 0 }),
   };
   const deps: HttpDeps = { engine, user, allowlist, schedule: (id) => scheduled.push(id) };
@@ -121,8 +122,8 @@ test("get returns the run with steps, receipts and a chain check", async () => {
   assert.deepEqual(run.steps, []);
   assert.equal((run.receipts as unknown[]).length, 1);
   assert.deepEqual(run.chain, { ok: true });
-  assert.equal(run.callsUsed, 1);
-  assert.equal(run.maxCalls, 200);
+  assert.equal(run.callsUsed, 0);
+  assert.equal(run.maxCalls, 10);
 });
 
 test("another operator's run reads as 404, for get and cancel", async () => {
@@ -188,4 +189,15 @@ test("list and get report how many code steps were not executed", async () => {
   ]);
   assert.equal((body(await handleList(h.deps)).runs as Body[])[0].deferredSteps, 1);
   assert.equal((body(await handleGet(h.deps, id)).run as Body).deferredSteps, 1);
+});
+
+test("a disabled model route stays readable but never schedules work", async () => {
+  const h = harness();
+  h.engine.admission = () => "CLOUD_DISABLED";
+  assert.equal(body(await handleList(h.deps)).canStart, false);
+  const refused = await handleCreate(h.deps, { task: "review" });
+  assert.equal(refused.status, 503);
+  assert.equal(body(refused).error, "MODEL_DISABLED");
+  assert.equal(h.scheduled.length, 0);
+  assert.equal(await h.store.countActive(OP.id), 0);
 });

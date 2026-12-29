@@ -8,14 +8,15 @@ import { getSql } from "@/lib/db";
 import { assertSameSiteRequest } from "@/lib/auth/isolation.server";
 import { getSessionUser } from "@/lib/auth/verify.server";
 import { parseOperatorAllowlist } from "@/lib/auth/operators";
-import { completeOllama } from "@/lib/ai/ollama-client";
+import { completeOllama, ollamaAdmission } from "@/lib/ai/ollama-client";
 import { executeRun, type EngineDeps } from "./engine";
 import { guarded, type HttpDeps, type HttpResult } from "./http";
 import { createSqlStore } from "./sql-store";
 
 const engine: EngineDeps = {
   store: createSqlStore(getSql),
-  complete: (req) => completeOllama(req),
+  admission: () => ollamaAdmission(process.env),
+  complete: (req, beforeAttempt) => completeOllama(req, { beforeAttempt }),
   now: Date.now,
   newId: () => crypto.randomUUID(),
 };

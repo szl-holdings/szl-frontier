@@ -8,15 +8,16 @@ export type RunState =
   | "PLANNING"
   | "WORKING"
   | "REVIEWING"
+  | "PROPOSED"
   | "COMPLETE"
   | "DISPUTED"
   | "FAILED"
   | "CANCELLED";
 
-export const TERMINAL_STATES: readonly RunState[] = ["COMPLETE", "DISPUTED", "FAILED", "CANCELLED"];
+export const TERMINAL_STATES: readonly RunState[] = ["PROPOSED", "COMPLETE", "DISPUTED", "FAILED", "CANCELLED"];
 export const isTerminal = (state: RunState): boolean => TERMINAL_STATES.includes(state);
 
-export type StepState = "PENDING" | "DONE" | "FAILED" | "DEFERRED_NO_WORKER";
+export type StepState = "PENDING" | "PROPOSED" | "DONE" | "FAILED" | "DEFERRED_NO_WORKER";
 
 export type RunRecord = {
   id: string;
@@ -55,6 +56,7 @@ export interface RunStore {
   createRun(run: RunRecord): Promise<void>;
   /** Create the run only if the operator has fewer than `limit` active runs. Atomic. */
   createRunWithinLimit(run: RunRecord, limit: number): Promise<boolean>;
+  claimRun(id: string, updatedAt: string): Promise<boolean>;
   getRun(id: string): Promise<RunRecord | null>;
   listRuns(operatorId: string, limit: number): Promise<RunRecord[]>;
   countActive(operatorId: string): Promise<number>;
@@ -85,6 +87,12 @@ export function createMemoryStore(): RunStore {
       runs.set(run.id, copy(run));
       return true;
     },
+    async claimRun(id, updatedAt) {
+      const run = runs.get(id);
+      if (run?.state !== "QUEUED") return false;
+      runs.set(id, { ...run, state: "PLANNING", updatedAt });
+      return true;
+    },
     async getRun(id) {
       const run = runs.get(id);
       return run ? copy(run) : null;
@@ -112,9 +120,15 @@ export function createMemoryStore(): RunStore {
       return true;
     },
     async putSteps(runId, list) {
+      const run = runs.get(runId);
+      if (!run || isTerminal(run.state)) throw new Error("RUN_STOPPED");
+      if (steps.has(runId) || !list.length || list.some(s => s.runId !== runId) ||
+          new Set(list.map(s => s.index)).size !== list.length) throw new Error("INVALID_PLAN");
       steps.set(runId, copy(list).sort((a, b) => a.index - b.index));
     },
     async updateStep(runId, index, patch) {
+      const run = runs.get(runId);
+      if (!run || isTerminal(run.state)) throw new Error("RUN_STOPPED");
       const list = steps.get(runId);
       const at = list?.findIndex((s) => s.index === index) ?? -1;
       if (!list || at < 0) throw new Error("STEP_NOT_FOUND");

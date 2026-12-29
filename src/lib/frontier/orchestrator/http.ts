@@ -56,7 +56,7 @@ function summary(run: RunRecord, nowMs: number, steps: StepRecord[]): Record<str
     updatedAt: view.updatedAt,
     callsUsed: view.lease.callsUsed,
     maxCalls: view.lease.maxCalls,
-    // Code steps are planned but not executed in this phase; the UI must say so.
+    executed: false,
     deferredSteps: steps.filter((step) => step.state === "DEFERRED_NO_WORKER").length,
   };
 }
@@ -71,6 +71,7 @@ async function detail(deps: HttpDeps, run: RunRecord): Promise<Record<string, un
       instruction: step.instruction,
       state: step.state,
       output: step.output,
+      executed: false,
     })),
     receipts: run.receipts,
     chain: await verifyChain(run.receipts),
@@ -91,7 +92,7 @@ export async function handleCreate(deps: HttpDeps, body: unknown): Promise<HttpR
     task,
     target: target ?? ALLOWED_TARGETS[0],
   });
-  if (!started.ok) return refuse(started.code === "RUN_LIMIT" ? 429 : 400, started.code);
+  if (!started.ok) return refuse(started.code === "RUN_LIMIT" ? 429 : started.code === "MODEL_DISABLED" ? 503 : 400, started.code);
   deps.schedule(started.run.id);
   return { status: 202, body: envelope({ run: summary(started.run, deps.engine.now(), []) }) };
 }
@@ -104,7 +105,7 @@ export async function handleList(deps: HttpDeps): Promise<HttpResult> {
   const steps = await Promise.all(runs.map((run) => deps.engine.store.getSteps(run.id)));
   return {
     status: 200,
-    body: envelope({ runs: runs.map((run, i) => summary(run, nowMs, steps[i])) }),
+    body: envelope({ canStart: deps.engine.admission() === null, runs: runs.map((run, i) => summary(run, nowMs, steps[i])) }),
   };
 }
 

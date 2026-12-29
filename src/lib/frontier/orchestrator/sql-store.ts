@@ -197,6 +197,14 @@ export function createSqlStore(rawSql: () => Promise<SqlLike>): RunStore {
       }
       return false;
     },
+    async claimRun(id, updatedAt) {
+      const sql = await getSql();
+      const rows = await sql.query(
+        "update orchestrator_runs set state = 'PLANNING', updated_at = $2 where id = $1 and state = 'QUEUED' returning id",
+        [id, updatedAt],
+      );
+      return rows.length === 1;
+    },
     async getRun(id) {
       const sql = await getSql();
       const rows = await sql.query<RunRow>("select * from orchestrator_runs where id = $1", [id]);
@@ -225,18 +233,27 @@ export function createSqlStore(rawSql: () => Promise<SqlLike>): RunStore {
       return patchRun(id, patch, true);
     },
     async putSteps(runId, steps) {
+      if (!steps.length || steps.some(s => s.runId !== runId)) throw new Error("INVALID_PLAN");
       const sql = await getSql();
-      await sql.query("delete from orchestrator_steps where run_id = $1", [runId]);
-      for (const step of steps) {
-        await sql.query(
-          "insert into orchestrator_steps (run_id, idx, kind, instruction, state, output) values ($1,$2,$3,$4,$5,$6)",
-          [runId, step.index, step.kind, step.instruction, step.state, step.output],
-        );
-      }
+      // One statement binds the whole plan to an active, locked run. A duplicate
+      // index fails atomically and an existing plan is never deleted.
+      const rows = await sql.query(
+        `with active as (
+           select id from orchestrator_runs where id = $1 and not (state = any($2::text[])) for update
+         )
+         insert into orchestrator_steps (run_id, idx, kind, instruction, state, output)
+         select active.id, s.idx, s.kind, s.instruction, s.state, s.output
+         from active cross join jsonb_to_recordset($3::jsonb)
+           as s(idx int, kind text, instruction text, state text, output text)
+         where not exists (select 1 from orchestrator_steps where run_id = $1)
+         returning idx`,
+        [runId, [...TERMINAL_STATES], JSON.stringify(steps.map(s => ({ ...s, idx: s.index })))],
+      );
+      if (rows.length !== steps.length) throw new Error("RUN_STOPPED_OR_PLAN_EXISTS");
     },
     async updateStep(runId, index, patch) {
       const sets: string[] = [];
-      const params: unknown[] = [runId, index];
+      const params: unknown[] = [runId, index, [...TERMINAL_STATES]];
       if ("state" in patch) {
         params.push(patch.state);
         sets.push(`state = $${params.length}`);
@@ -248,7 +265,8 @@ export function createSqlStore(rawSql: () => Promise<SqlLike>): RunStore {
       if (sets.length === 0) return;
       const sql = await getSql();
       const rows = await sql.query(
-        `update orchestrator_steps set ${sets.join(", ")} where run_id = $1 and idx = $2 returning idx`,
+        `with active as (select id from orchestrator_runs where id = $1 and not (state = any($3::text[])) for update)
+         update orchestrator_steps set ${sets.join(", ")} where run_id in (select id from active) and idx = $2 returning idx`,
         params,
       );
       if (rows.length === 0) throw new Error("STEP_NOT_FOUND");

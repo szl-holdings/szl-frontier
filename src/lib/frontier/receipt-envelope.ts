@@ -14,6 +14,7 @@ export type ReceiptKind =
   | "completion"
   | "orchestrator-plan"
   | "orchestrator-analysis"
+  | "orchestrator-proposal"
   | "orchestrator-review"
   | "orchestrator-close";
 

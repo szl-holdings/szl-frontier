@@ -1,5 +1,21 @@
 # Frontier orchestrator design
 
+## Current execution policy
+
+This draft defaults to zero model requests. No cloud spend is approved.
+Leave `SZL_ORCHESTRATOR_ALLOW_CLOUD` unset. A key, an operator session and
+a local Ollama listener grant no spending authority. Even a loopback Ollama
+daemon can delegate to a cloud model. An operator with separate spending
+approval can explicitly set the flag to `1` for the relevant deployment.
+The hosted endpoint requires its own key. A loopback endpoint receives no
+hosted credentials. Transport metadata cannot prove inference location.
+
+The planner can produce bounded text proposals for code steps. The reviewer
+sees each proposal, and agreement yields `PROPOSED`. This state releases the
+active slot and carries no execution, merge or release authority. Existing runs
+remain readable while model requests are disabled. The future worker described
+below is outside this phase.
+
 Date: 2026-12-28. Status: draft for Stephen's approval. Nothing here is built.
 
 ## Intent
@@ -56,7 +72,7 @@ Stephen wants Kimi, Nemotron and Codex to work as one team, started from the Fro
 
 1. A signed-in operator opens Agent mesh, types a task and picks a target repository from an allow-list. Submitting creates a run and issues a capability lease for it (call cap, cost cap, expiry, the one target repo).
 2. **Plan (Kimi).** The server asks Kimi for a plan as strict JSON: a short list of steps, each `analysis` or `code`. A reply that does not parse or exceeds the step cap fails the run closed.
-3. **Work.** `analysis` steps are answered by Kimi in the app. Each `code` step becomes a job in the queue.
+3. **Work.** `analysis` steps are answered by Kimi in the app. Each `code` step produces an unexecuted proposal. A future worker could accept a separately approved job.
 4. **Codex job (worker).** The worker claims the job, makes a fresh clone of the target repo in a throwaway container, runs Codex non-interactively with the step as its instruction, runs the repo's own tests, and opens a draft pull request on a new branch. It posts back the PR link, the diff hash, the test outcome and a log hash.
 5. **Review (Nemotron).** The server sends Nemotron the task, the plan and the result summary (for code: the diff) and asks for one of `AGREE`, `DISAGREE`, `ABSTAIN` with reasons. Nemotron never sees Kimi's self-assessment, only its outputs.
 6. **Close.** The run ends as `COMPLETE` (reviewer agreed), `DISPUTED` (reviewer disagreed) or `FAILED`. A disputed run is shown as disputed; nothing is retried automatically and nothing is merged in any state.
@@ -67,9 +83,9 @@ Every step seals a receipt chained to the previous one. The run page shows the c
 
 - **Ollama client** (`src/lib/ai/ollama-client.ts`). Same shape and limits as the Grok client: per-attempt timeout, total deadline, capped retries on 429/5xx/network only, completion accepted only when finished normally, hash-only receipt. Base URL and key come from environment, so the Space points at `https://ollama.com` and the private copy can point at a local Ollama.
 - **Model registry.** Add `kimi-k3.1-pro` as `reasoner` with mandate "planner". Add `nemotron-3.5-super` with a new kind `reviewer`; the existing `nemotron-specialist` placeholder stays as it is so old references resolve. `routeModel` gains two tasks, `plan` and `review`. The rule that planner and reviewer must differ in one run is enforced by the run engine, which knows the run, not by `routeModel`.
-- **Run engine** (`src/lib/frontier/orchestrator/`). A small state machine over runs and steps, framework-free so it runs under the existing `node --test` setup. States: `QUEUED`, `PLANNING`, `WORKING`, `REVIEWING`, `COMPLETE`, `DISPUTED`, `FAILED`, `CANCELLED`.
+- **Run engine** (`src/lib/frontier/orchestrator/`). A small state machine over runs and steps, framework-free so it runs under the existing `node --test` setup. States: `QUEUED`, `PLANNING`, `WORKING`, `REVIEWING`, `COMPLETE`, `PROPOSED`, `DISPUTED`, `FAILED`, `CANCELLED`.
 - **Storage.** Four tables as a new raw-SQL migration in `migrations/`, queried through the existing `getSql()` helper: `orchestrator_runs`, `orchestrator_steps`, `orchestrator_jobs`, `orchestrator_leases`. Jobs carry a claim token and a claim expiry. A job whose claim expires is marked failed and fails its run; there is no automatic retry.
-- **Leases.** Extend the lease module so a lease is stored per run and every model call increments `callsUsed`; a call past the cap fails the run. The cost field stays unused.
+- **Leases.** Each provider attempt consumes a reservation before dispatch, including retries. Ten reservations cover one plan, eight work steps and one review without retries. Admission failures before transport consume none.
 - **Receipt chain.** A new chained wrapper around `sealReceipt` (each receipt carries the previous receipt's digest) with a verifier, plus new receipt kinds for plan, analysis, job and review. The covenant chain is not reused.
 - **Operators.** A new allow-list of email addresses, read from an environment variable. A signed-in user not on the list gets a refusal on every run endpoint. Default list: Stephen's account only (my call; see Needs Stephen).
 - **Operator API** (allow-listed operators only): create run, get run, list runs, cancel run.
@@ -84,13 +100,13 @@ Every step seals a receipt chained to the previous one. The run page shows the c
 - Codex writes are limited to: create a branch whose name starts with `orchestrator/`, push to it, open a draft PR. The GitHub credential on the worker is scoped to exactly that on the allow-listed repos.
 - The repo allow-list starts with `szl-frontier` only (my call; Stephen can widen it).
 - One draft PR per run, containing all of that run's code steps. A plan may have at most 8 steps, and an operator may have at most 2 runs active at once (my calls).
-- A lease caps each run. Stephen said there is no budget limit on Ollama; I read that as "do not restrict spending". I still set a high per-run ceiling (default 200 model calls) purely to stop a runaway loop, adjustable in config (my call).
+- Zero budget is the default. A call count never constitutes spending authorization.
 - No path under `szl-forge/clinical-gateway/` is ever a target, and no run may read it.
 - All new endpoints return `productionAuthorization: false`.
 
 ### Phases
 
-1. **Models in the app.** Ollama client, registry change, run engine with `analysis` steps only, operator API, Runs panel. Shippable alone.
+1. **Models in the app.** Ollama client, registry change, run engine with analysis and inert code proposals, operator API, Runs panel. Shippable alone.
 2. **Queue and worker.** Jobs table, worker API, worker image, Codex draft-PR flow.
 3. **Private copy on `forever-home`.** Compose project for app + database + worker, bound to Tailscale.
 
