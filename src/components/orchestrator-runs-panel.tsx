@@ -8,7 +8,8 @@ import {
   isActiveState,
   readRunEnvelope,
   refusalMessage,
-  stateBadge,
+  reviewBadge,
+  evidenceLabel,
   stepNote,
   type RunDetail,
   type RunEnvelope,
@@ -67,6 +68,8 @@ export function OrchestratorRunsPanel() {
       if (!active) return;
       if (!list.ok) {
         setCanStart(null);
+        setDetail(null);
+        setRuns([]);
         // Signed out or not an operator: say so once and stop asking.
         if (list.status === 401 || list.status === 403) setBlocked(list.message);
         else setNotice(list.message);
@@ -77,7 +80,19 @@ export function OrchestratorRunsPanel() {
       setRuns(list.data.runs ?? []);
       if (!openId) return;
       const one = await call(`${RUNS_URL}/${encodeURIComponent(openId)}`);
-      if (active && one.ok && one.data.run) setDetail(one.data.run);
+      if (!active) return;
+      if (!one.ok || one.data.run?.id !== openId) {
+        setDetail(null);
+        setNotice(one.ok ? "Run details did not match this request." : one.message);
+        setOpenId(null);
+        if (!one.ok && (one.status === 401 || one.status === 403)) {
+          setBlocked(one.message);
+          setRuns([]);
+          setCanStart(null);
+        }
+        return;
+      }
+      setDetail(one.data.run);
     }
     void load();
     return () => {
@@ -180,7 +195,7 @@ export function OrchestratorRunsPanel() {
             ) : (
               <ul className="space-y-2">
                 {runs.map((run) => {
-                  const badge = stateBadge(run.state, run.failureCode, run.deferredSteps ?? 0);
+                  const badge = reviewBadge(run);
                   const open = openId === run.id;
                   return (
                     <li
@@ -229,7 +244,9 @@ function RunDetails({ detail }: { detail: RunDetail | null }) {
   if (!detail) return <p className="mt-3 text-sm text-muted">Loading details</p>;
   return (
     <div className="mt-3 space-y-3 border-t border-border pt-3">
-      {detail.steps.length === 0 ? (
+      {!detail.chain.ok || detail.evidence === "MISMATCH" ? (
+        <p role="alert" className="text-sm text-deny">The stored run and receipts disagree. Outputs are hidden.</p>
+      ) : detail.steps.length === 0 ? (
         <p className="text-sm text-muted">No plan was recorded for this run.</p>
       ) : (
         <ol className="space-y-3">
@@ -252,7 +269,7 @@ function RunDetails({ detail }: { detail: RunDetail | null }) {
           })}
         </ol>
       )}
-      {detail.verdict ? (
+      {detail.chain.ok && detail.evidence !== "MISMATCH" && detail.verdict ? (
         <div className="text-sm">
           <div className="font-mono text-[11px] text-subtle">Reviewer verdict (advisory)</div>
           <p>{detail.verdict}</p>
@@ -269,7 +286,7 @@ function RunDetails({ detail }: { detail: RunDetail | null }) {
       ) : null}
       <p className="font-mono text-[11px] text-subtle">
         {detail.receipts.length} {detail.receipts.length === 1 ? "receipt" : "receipts"} ·{" "}
-        {detail.chain.ok ? "chain verified" : "chain check failed"} · {detail.callsUsed} of{" "}
+        {evidenceLabel(detail)} · {detail.callsUsed} of{" "}
         {detail.maxCalls} model calls
       </p>
     </div>

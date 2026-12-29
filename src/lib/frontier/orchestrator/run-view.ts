@@ -1,8 +1,11 @@
 /** Display rules for the orchestrator Runs panel. Pure, so they are tested without a browser. */
 
+import type { ReviewEvidence } from "./receipt-chain.ts";
+
 export const RUN_SCHEMA = "szl.frontier.orchestrator-run/v1";
 
 export type RunSummary = {
+  evidence?: ReviewEvidence;
   executed: false;
   id: string;
   task: string;
@@ -123,4 +126,22 @@ export function stepNote(state: string): string | null {
   if (state === "PENDING") return "Waiting";
   if (state === "FAILED") return "Failed";
   return null;
+}
+
+export function reviewBadge(run: RunSummary): ReturnType<typeof stateBadge> {
+  if (run.evidence === "MISMATCH") return { label: "Receipt mismatch", tone: "deny" };
+  if (["COMPLETE", "PROPOSED", "DISPUTED"].includes(run.state) && run.evidence !== "MATCHED") {
+    return { label: "Review unconfirmed", tone: "pending" };
+  }
+  if (run.state === "DISPUTED" && run.verdict === "ABSTAIN") {
+    return { label: "Reviewer abstained", tone: "pending" };
+  }
+  return stateBadge(run.state, run.failureCode, run.deferredSteps ?? 0);
+}
+
+export function evidenceLabel(run: RunDetail): string {
+  if (!run.chain.ok || run.evidence === "MISMATCH") return "Receipt mismatch. Review withheld.";
+  if (run.evidence === "MATCHED") return "Recorded review matches the task and outputs. Unsigned.";
+  if (run.receipts.length === 0) return "No receipts yet.";
+  return "No complete review confirmed.";
 }

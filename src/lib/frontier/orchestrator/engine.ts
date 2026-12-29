@@ -241,6 +241,7 @@ export async function executeRun(deps: EngineDeps, runId: string): Promise<void>
     await store.putSteps(runId, steps);
     await receipt("orchestrator-plan", {
       model: planner,
+      target: first.target,
       taskSha256: await sha256Hex(first.task),
       planSha256: await sha256Hex(stableCanonical(plan.steps)),
       stepCount: steps.length,

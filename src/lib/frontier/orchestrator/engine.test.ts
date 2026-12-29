@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { OllamaRequest, OllamaResult } from "../../ai/ollama-client.ts";
 import { sealReceipt } from "../receipt-envelope.ts";
-import { verifyChain } from "./receipt-chain.ts";
+import { verifyChain, reviewEvidence, chainReceipt, type ChainLink } from "./receipt-chain.ts";
 import { createMemoryStore } from "./store.ts";
 import {
   MAX_ACTIVE_RUNS,
@@ -435,4 +435,35 @@ test("a lost write acknowledgement preserves proposal evidence", async () => {
     "orchestrator-plan", "orchestrator-proposal", "orchestrator-close",
   ]);
   assert.deepEqual(await verifyChain(run.receipts), { ok: true });
+});
+
+test("every result must match the producing model and the independent review", async () => {
+  const h = harness([MIXED, ANSWER, PATCH, AGREE]);
+  const id = await started(h);
+  await executeRun(h.deps, id);
+  const run = await h.store.getRun(id);
+  assert.ok(run);
+  const steps = await h.store.getSteps(id);
+  const verify = async (receipts: ChainLink[]) =>
+    reviewEvidence({ ...run, receipts }, steps, await verifyChain(receipts));
+  assert.equal(await verify(run.receipts), "MATCHED");
+  for (const [index, change] of [
+    [1, {model: "different-worker"}],
+    [2, {executed: true}],
+    [2, {stepIndex: 0}],
+    [3, {model: "KIMI-K3.1-PRO:cloud"}],
+    [3, {completionDigestSha256: "0".repeat(64)}],
+    [4, {callsUsed: 8}],
+  ] as const) {
+    const receipts: ChainLink[] = [];
+    for (const [i, link] of run.receipts.entries()) {
+      const body = link.payload.body as Record<string, unknown>;
+      receipts.push(await chainReceipt({
+        prev: receipts.at(-1) ?? null, kind: link.kind,
+        body: i === index ? { ...body, ...change } : body,
+      }));
+    }
+    assert.equal((await verifyChain(receipts)).ok, true);
+    assert.equal(await verify(receipts), "MISMATCH");
+  }
 });
