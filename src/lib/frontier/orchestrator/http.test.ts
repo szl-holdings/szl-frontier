@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import type { OllamaResult } from "../../ai/ollama-client.ts";
+import { completeOllama, ollamaAdmission, type OllamaResult } from "../../ai/ollama-client.ts";
+import { readRunEnvelope, stateBadge } from "./run-view.ts";
 import { createMemoryStore } from "./store.ts";
 import { STALE_AFTER_MS, executeRun, type EngineDeps } from "./engine.ts";
 import { RUN_SCHEMA, guarded, handleCancel, handleCreate, handleGet, handleList, type HttpDeps } from "./http.ts";
@@ -212,4 +213,54 @@ test("retries with the same operator and request key schedule a single consultat
   assert.equal((await handleCreate(h.deps, {...data,task: "changed"})).status, 409);
   assert.equal((await handleCreate(h.deps, {...data,requestId:"test-idempotency-key-2"})).status, 202);
   assert.equal(h.scheduled.length, 2);
+});
+
+test("a retried code request keeps one reviewed proposal from the chat client to the Runs panel", async () => {
+  const h = harness();
+  const env = { OLLAMA_BASE_URL: "http://127.0.0.1:11434", SZL_ORCHESTRATOR_ALLOW_CLOUD: "1" };
+  const request = { task: "Propose a range check. Answer in one sentence.", requestId: "same-submission-1234" };
+  const proposal = "Return age >= 0 && age < 90000. Check both endpoints.";
+  const replies = [
+    JSON.stringify({ steps: [{ kind: "code", instruction: "Propose a range check and tests." }] }),
+    proposal,
+    JSON.stringify({ verdict: "AGREE", reasons: ["Both boundaries covered."] }),
+  ];
+  const models: string[] = [];
+  h.engine.admission = () => ollamaAdmission(env);
+  h.engine.complete = (req, beforeAttempt) => completeOllama(req, {
+    env, beforeAttempt,
+    fetch: async (url, init) => {
+      assert.equal(url, env.OLLAMA_BASE_URL + "/api/chat");
+      const { model, messages, think, options } = JSON.parse(String(init?.body));
+      const index = models.push(model) - 1;
+      assert.equal(think, index === 2 ? false : undefined);
+      if (index === 2) assert.equal(options.num_predict, 1024);
+      if (index === 0) assert.deepEqual(JSON.parse(messages[1].content), { task: request.task });
+      if (index === 2) {
+        const transcript = JSON.parse(messages[1].content);
+        assert.equal(transcript.steps[0].output, proposal);
+        assert.equal(transcript.steps[0].executed, false);
+      }
+      return Response.json({ model, message: { role: "assistant", content: replies[index] }, done: true, done_reason: "stop" });
+    },
+  });
+  assert.equal((await handleCreate(h.deps, request)).status, 202);
+  const id = h.scheduled[0];
+  await executeRun(h.engine, id);
+  const replay = await handleCreate(h.deps, request);
+  assert.equal(replay.status, 200);
+  assert.deepEqual(h.scheduled, [id]);
+  assert.deepEqual(models, ["kimi-k3.1-pro:cloud", "kimi-k3.1-pro:cloud", "nemotron-3.5-super:cloud"]);
+  const run = readRunEnvelope(replay.body)?.run;
+  assert.ok(run);
+  assert.deepEqual(run, readRunEnvelope((await handleGet(h.deps, id)).body)?.run);
+  assert.equal(run.callsUsed, 3);
+  assert.equal(run.state, "PROPOSED");
+  assert.equal(stateBadge(run.state, run.failureCode).tone, "pending");
+  assert.equal(run.steps[0].output, proposal);
+  assert.equal(run.executed, false);
+  assert.equal(run.steps[0].executed, false);
+  assert.equal(run.chain.ok, true);
+  assert.equal(run.receipts.length, 4);
+  assert.equal(JSON.stringify(run.receipts).includes(proposal), false);
 });
