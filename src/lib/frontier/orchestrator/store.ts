@@ -134,6 +134,7 @@ export function createMemoryStore(): RunStore {
     async updateRunIfActive(id, patch) {
       const run = runs.get(id);
       if (!run || isTerminal(run.state)) return false;
+      if (patch.updatedAt && Date.parse(run.updatedAt) < Date.parse(staleCutoff(patch.updatedAt))) return false;
       runs.set(id, { ...run, ...copy(patch), updatedAt: later(run.updatedAt, patch.updatedAt ?? run.updatedAt) });
       return true;
     },
@@ -154,7 +155,7 @@ export function createMemoryStore(): RunStore {
     },
     async commitStep(runId, step, receipts, updatedAt) {
       const run = runs.get(runId);
-      if (!run || run.state !== "WORKING") return false;
+      if (!run || run.state !== "WORKING" || Date.parse(run.updatedAt) < Date.parse(staleCutoff(updatedAt))) return false;
       const target = steps.get(runId)?.find(s => s.index === step.index);
       if (!target || target.state !== "PENDING") return false;
       const saved = copy(receipts);

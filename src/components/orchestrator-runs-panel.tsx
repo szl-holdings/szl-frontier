@@ -59,6 +59,8 @@ export function OrchestratorRunsPanel() {
   const [notice, setNotice] = useState<string | null>(null);
   const [blocked, setBlocked] = useState<string | null>(null);
   const [canStart, setCanStart] = useState<boolean | null>(null);
+  const scope = useRef<string | null>(null);
+  const [detailError, setDetailError] = useState<string | null>(null);
   const submission = useRef<{ task: string; id: string } | null>(null);
   const [pending, setPending] = useState(false);
   // Bumping `tick` asks for a fresh read; the effect below is the only reader.
@@ -67,6 +69,8 @@ export function OrchestratorRunsPanel() {
 
   const [readError, setReadError] = useState<string | null>(null);
   function revoke(message: string) {
+    scope.current = null;
+    setDetailError(null);
     setBlocked(message);
     setCanStart(null);
     setTask("");
@@ -91,14 +95,18 @@ export function OrchestratorRunsPanel() {
     function scheduleRead(delay: number | null) {
       if (active && !document.hidden && delay !== null) timer = setTimeout(load, delay);
     }
-    function unavailable(message: string, status: number) {
-      setCanStart(null);
+    function unavailable(message: string, status: number, onlyDetail = false) {
       setDetail(null);
       if (status === 401 || status === 403) {
         revoke(message);
         return;
       }
-      setReadError(message);
+      if (onlyDetail) setDetailError(message);
+      else {
+        setCanStart(null);
+        setRuns([]);
+        setReadError(message);
+      }
       scheduleRead(pollDelay(++failures, false));
     }
     async function load() {
@@ -109,7 +117,13 @@ export function OrchestratorRunsPanel() {
       const list = await call(RUNS_URL, { signal });
       if (!active || signal.aborted) return;
       if (!list.ok) return unavailable(list.message, list.status);
-      if (!Array.isArray(list.data.runs)) return unavailable("Run list unavailable.", 0);
+      if (!Array.isArray(list.data.runs) || !list.data.scope) return unavailable("Run list unavailable.", 0);
+      if (scope.current && scope.current !== list.data.scope) {
+        revoke("Your signed-in account changed. Refresh to load your runs.");
+        return;
+      }
+      scope.current = list.data.scope;
+      setReadError(null);
       const rows = list.data.runs;
       setBlocked(null);
       setCanStart(list.data.canStart === true);
@@ -125,17 +139,17 @@ export function OrchestratorRunsPanel() {
             setNotice(one.message);
             return;
           }
-          return unavailable(one.message, one.status);
+          return unavailable(one.message, one.status, true);
         }
         const next = one.data.run ?? null;
-        if (!sameSnapshot(row, next)) return unavailable("Run changed. Refreshing details.", 0);
+        if (!sameSnapshot(row, next)) return unavailable("Run changed. Refreshing details.", 0, true);
         setDetail(next);
       } else {
         setDetail(null);
         if (openId) setOpenId(null);
       }
       failures = 0;
-      setReadError(null);
+      setDetailError(null);
       scheduleRead(pollDelay(0, rows.some((run) => isActiveState(run.state))));
     }
     function visibilityChanged() {
@@ -158,14 +172,14 @@ export function OrchestratorRunsPanel() {
   }, [blocked, openId, tick]);
 
   async function submit() {
-    if (!canStart) return;
+    if (!canStart || !scope.current) return;
     if (submission.current?.task !== task) submission.current = { task, id: crypto.randomUUID() };
     setPending(true);
     setNotice(null);
     const created = await call(RUNS_URL, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ task, requestId: submission.current.id }),
+      body: JSON.stringify({ task, scope: scope.current, requestId: submission.current.id }),
     });
     setPending(false);
     if (!created.ok && (created.status === 401 || created.status === 403)) return revoke(created.message);
@@ -188,6 +202,7 @@ export function OrchestratorRunsPanel() {
   }
 
   function toggle(id: string) {
+    setDetailError(null);
     setDetail(null);
     setOpenId((current) => (current === id ? null : id));
   }
@@ -265,8 +280,9 @@ export function OrchestratorRunsPanel() {
                         <div className="min-w-0 flex-1">
                           <p className="break-words text-sm">{run.task}</p>
                           <p className="mt-1 font-mono text-[11px] text-subtle">
-                            {formatAgo(run.createdAt)} · {run.callsUsed} model{" "}
-                            {run.callsUsed === 1 ? "call" : "calls"}
+                            {formatAgo(run.createdAt)} · {run.callsUsed === null
+                              ? "Call count unavailable"
+                              : `${run.callsUsed} model ${run.callsUsed === 1 ? "call" : "calls"}`}
                           </p>
                         </div>
                         <Badge tone={badge.tone}>{badge.label}</Badge>
@@ -286,7 +302,9 @@ export function OrchestratorRunsPanel() {
                           </Button>
                         ) : null}
                       </div>
-                      {open ? <RunDetails detail={sameSnapshot(run, detail) ? detail : null} /> : null}
+                      {open && (detailError ? (
+                        <p role="alert" className="mt-3 text-sm text-deny">{detailError} Retrying automatically.</p>
+                      ) : <RunDetails detail={sameSnapshot(run, detail) ? detail : null} />)}
                     </li>
                   );
                 })}
@@ -345,8 +363,7 @@ function RunDetails({ detail }: { detail: RunDetail | null }) {
       ) : null}
       <p className="font-mono text-[11px] text-subtle">
         {detail.receipts.length} {detail.receipts.length === 1 ? "receipt" : "receipts"} ·{" "}
-        {evidenceLabel(detail)} · {detail.callsUsed} of{" "}
-        {detail.maxCalls} model calls
+        {evidenceLabel(detail)}{detail.callsUsed !== null && ` · ${detail.callsUsed} of ${detail.maxCalls} model calls`}
       </p>
     </div>
   );

@@ -84,7 +84,9 @@ export async function reviewEvidence(
   steps: StepRecord[],
   chain: ChainVerdict,
 ): Promise<ReviewEvidence> {
-  if (!chain.ok) return "MISMATCH";
+  if (!chain.ok || !run.lease || !Number.isSafeInteger(run.lease.callsUsed) ||
+      !Number.isSafeInteger(run.lease.maxCalls) || run.lease.callsUsed < 0 ||
+      run.lease.callsUsed > run.lease.maxCalls) return "MISMATCH";
   if (!["PROPOSED", "COMPLETE", "DISPUTED"].includes(run.state)) {
     return contradictsUnreviewedState(run) ? "MISMATCH" : "INCOMPLETE";
   }

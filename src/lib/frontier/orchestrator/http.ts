@@ -3,6 +3,7 @@
  * in, so every rule here is testable without a server. The routes under
  * src/routes/api/orchestrator/ only resolve the session and call these.
  */
+import { sha256Hex } from "../receipt-envelope.ts";
 import { isOperator, type OperatorBinding } from "../../auth/operators.ts";
 import { reviewEvidence, verifyChain, type ReviewEvidence } from "./receipt-chain.ts";
 import {
@@ -32,6 +33,8 @@ const envelope = (fields: Record<string, unknown>): Record<string, unknown> => (
   authority: "NONE",
   ...fields,
 });
+// Opaque scope for browser drafts. Authorization always comes from the session.
+const draftScope = (id: string) => sha256Hex(JSON.stringify(["orchestrator-draft/v1", id]));
 const refuse = (status: number, error: string): HttpResult => ({ status, body: envelope({ error }) });
 
 /** 401 for no session, 403 for a session that is not an allow-listed operator. */
@@ -54,8 +57,8 @@ function summary(view: RunRecord, steps: StepRecord[], evidence: ReviewEvidence)
     reviewReasons: evidence === "MISMATCH" ? [] : view.reviewReasons,
     createdAt: view.createdAt,
     updatedAt: view.updatedAt,
-    callsUsed: view.lease.callsUsed,
-    maxCalls: view.lease.maxCalls,
+    callsUsed: evidence === "MISMATCH" ? null : view.lease.callsUsed,
+    maxCalls: evidence === "MISMATCH" ? null : view.lease.maxCalls,
     executed: false,
     deferredSteps: steps.filter((step) => step.state === "DEFERRED_NO_WORKER").length,
   };
@@ -84,7 +87,10 @@ export async function handleCreate(deps: HttpDeps, body: unknown): Promise<HttpR
   const who = gate(deps);
   if ("status" in who) return who;
   if (!body || typeof body !== "object" || Array.isArray(body)) return refuse(400, "INVALID_BODY");
-  const { task, target, requestId, ...rest } = body as { task?: unknown; target?: unknown; requestId?: unknown };
+  const { task, target, requestId, scope, ...rest } = body as {
+    task?: unknown; target?: unknown; requestId?: unknown; scope?: unknown;
+  };
+  if (scope !== undefined && scope !== await draftScope(who.user.id)) return refuse(403, "OPERATOR_CHANGED");
   if (requestId !== undefined && (typeof requestId !== "string" || !/^[a-zA-Z0-9_-]{16,80}$/.test(requestId))) return refuse(400, "INVALID_BODY");
   if (typeof task !== "string" || Object.keys(rest).length > 0) return refuse(400, "INVALID_BODY");
   if (target !== undefined && typeof target !== "string") return refuse(400, "INVALID_BODY");
@@ -117,7 +123,7 @@ export async function handleList(deps: HttpDeps): Promise<HttpResult> {
   }));
   return {
     status: 200,
-    body: envelope({ canStart: deps.engine.admission() === null, runs: summaries }),
+    body: envelope({ scope: await draftScope(who.user.id), canStart: deps.engine.admission() === null, runs: summaries }),
   };
 }
 

@@ -43,6 +43,7 @@ export async function exerciseRuns({ page, origin, check, out }) {
     let result;
     if (request.method() === "POST" && !id) {
       const body = request.postDataJSON();
+      assert.match(body.scope, /^[a-f0-9]{64}$/);
       ids.push(body.requestId);
       result = await handleCreate(deps, body);
       if (ids.length === 1) {
@@ -99,10 +100,17 @@ export async function exerciseRuns({ page, origin, check, out }) {
   await verified.waitFor();
   assert.equal(listReads, beforeHide + 1);
   check("returning to a visible tab reads once and restores the saved proposal", true);
+  // Keep a second run queued so its cancellation stays available even
+  // while the first detail endpoint cannot answer.
+  const queued = await handleCreate({ ...deps, schedule: () => {} }, { task: "Other work" });
+  assert.equal(queued.status, 202);
   detailStatus = 503;
   await byButton("Refresh runs").click();
   await page.getByText(/The server reply was not recognised/).waitFor();
   check("a failed detail read clears previous output and evidence", !await output.count() && !await verified.count());
+  await byButton("Cancel run").click();
+  await page.getByText("Cancelled", { exact: true }).waitFor();
+  await byButton("Hide details").waitFor();
   detailStatus = 200;
   await byButton("Refresh runs").click();
   await verified.waitFor();
@@ -113,9 +121,18 @@ export async function exerciseRuns({ page, origin, check, out }) {
   check("operator access loss clears saved runs", !await task.count() && !await output.count() && !await verified.count());
   detailStatus = 200;
   await byButton("Refresh runs").click();
-  await byButton("Show details").waitFor();
+  await byButton("Show details").first().waitFor();
   assert.equal(listReads, beforeRevocation + 2);
   assert.equal(await task.inputValue(), "");
   assert.equal(await output.count(), 0);
+  await task.fill("Only for the original operator");
+  await visibility(true);
+  deps.user = { id: "second", email: "second@example.invalid" };
+  deps.allowlist = [deps.user];
+  await visibility(false);
+  await page.getByText(/Your signed-in account changed/).waitFor();
+  await byButton("Refresh runs").click();
+  await page.getByText("No runs yet.", { exact: true }).waitFor();
+  assert.equal(await task.inputValue(), "");
   assert.equal(models.length, 3);
 }

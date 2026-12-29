@@ -241,3 +241,19 @@ for (const [name, make] of backends) {
     assert.equal(await s.countActive("op2"), 0);
   });
 }
+
+for (const [name, make] of backends) {
+  test(name + " rejects late proposals and terminal writes before the next recovery read", async () => {
+    const store = await make();
+    const start = "2026-12-28T10:00:00.000Z";
+    const late = "2026-12-28T10:15:00.001Z";
+    await store.createRun(run("a", "op1", start, "WORKING"));
+    await store.putSteps("a", steps("a"));
+    const proposal = { ...steps("a")[1], state: "PROPOSED" as const, output: "obsolete" };
+    assert.equal(await store.commitStep("a", proposal, [], late), false);
+    assert.equal(await store.updateRunIfActive("a", { state: "PROPOSED", updatedAt: late }), false);
+    assert.equal((await store.getSteps("a"))[1].output, null);
+    await store.expireStale("op1", late);
+    assert.equal((await store.getRun("a"))?.failureCode, "INTERRUPTED");
+  });
+}

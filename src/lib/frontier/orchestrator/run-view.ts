@@ -17,8 +17,8 @@ export type RunSummary = {
   reviewReasons: string[];
   createdAt: string;
   updatedAt: string;
-  callsUsed: number;
-  maxCalls: number;
+  callsUsed: number | null;
+  maxCalls: number | null;
   deferredSteps?: number;
 };
 export type RunStep = {
@@ -34,7 +34,7 @@ export type RunDetail = RunSummary & {
   receipts: { kind: string; digestSha256: string }[];
   chain: { ok: boolean };
 };
-export type RunEnvelope = { canStart?: boolean; error?: string; run?: RunDetail; runs?: RunSummary[] };
+export type RunEnvelope = { scope?: string; canStart?: boolean; error?: string; run?: RunDetail; runs?: RunSummary[] };
 
 /** Accept a server reply only when it carries the non-authorizing envelope. */
 export function readRunEnvelope(input: unknown): RunEnvelope | null {
@@ -42,6 +42,7 @@ export function readRunEnvelope(input: unknown): RunEnvelope | null {
   const data = input as Record<string, unknown>;
   if (data.schema !== RUN_SCHEMA) return null;
   if (data.productionAuthorization !== false || data.authority !== "NONE") return null;
+  if (data.scope !== undefined && (typeof data.scope !== "string" || !/^[a-f0-9]{64}$/.test(data.scope))) return null;
   if (data.error !== undefined && typeof data.error !== "string") return null;
   if (data.canStart !== undefined && typeof data.canStart !== "boolean") return null;
   if (data.runs !== undefined && (!Array.isArray(data.runs) || !data.runs.every(validSummary))) return null;
@@ -57,13 +58,15 @@ function validSummary(value: unknown): value is RunSummary {
       !["MATCHED", "MISMATCH", "INCOMPLETE"].includes(row.evidence ?? "") ||
       typeof row.updatedAt !== "string" || !Number.isFinite(Date.parse(row.updatedAt)) ||
       typeof row.createdAt !== "string" || !Number.isFinite(Date.parse(row.createdAt)) ||
-      !Number.isInteger(row.callsUsed) || !Number.isInteger(row.maxCalls) || row.callsUsed < 0 || row.callsUsed > row.maxCalls ||
       !Array.isArray(row.reviewReasons) || !row.reviewReasons.every(r => typeof r === "string") ||
       !(row.failureCode === null || typeof row.failureCode === "string") ||
       !(row.verdict === null || ["AGREE", "DISAGREE", "ABSTAIN"].includes(row.verdict))) return false;
   if (row.evidence === "MISMATCH") {
-    return row.verdict === null && row.reviewReasons.length === 0 && row.latestReceipt === null;
+    return row.verdict === null && row.reviewReasons.length === 0 && row.latestReceipt === null &&
+      row.callsUsed === null && row.maxCalls === null;
   }
+  if (row.callsUsed === null || row.maxCalls === null || !Number.isInteger(row.callsUsed) ||
+      !Number.isInteger(row.maxCalls) || row.callsUsed < 0 || row.callsUsed > row.maxCalls) return false;
   if (row.evidence === "MATCHED") {
     return row.failureCode === null && !!row.latestReceipt && (row.state === "DISPUTED"
       ? row.verdict === "DISAGREE" || row.verdict === "ABSTAIN"
@@ -89,6 +92,7 @@ function validDetail(value: unknown): value is RunDetail {
 
 const REFUSALS: Record<string, string> = {
   UNAUTHENTICATED: "Sign in to start or view runs.",
+  OPERATOR_CHANGED: "Your signed-in account changed. Refresh before starting another run.",
   NOT_OPERATOR: "Your account is not on the operator list for the orchestrator.",
   CROSS_SITE_BLOCKED: "This request came from another site and was blocked.",
   MODEL_DISABLED: "Model requests are disabled. You can still read existing runs.",

@@ -363,6 +363,7 @@ test("changes to the review, call count or requested task invalidate the display
     { task: "other" }, { target: "other" }, { state: "COMPLETE" as const },
     { verdict: "DISAGREE" as const }, { reviewReasons: ["edited"] },
     { lease: { ...run.lease, callsUsed: 4 } },
+    { lease: { ...run.lease, callsUsed: run.lease.maxCalls + 1 } },
     { receipts: [...run.receipts, run.receipts[3]] },
     { receipts: run.receipts.map((r, i) => i === 1 ? {...r, kind: "orchestrator-analysis" as const} : r) },
   ];
@@ -438,4 +439,17 @@ test("listing recovers abandoned slots even with model work disabled", async () 
   assert.equal(list.status, 200);
   assert.equal(await h.store.countActive(OP.id), 0);
   assert.equal((await h.store.getRun(h.scheduled[0]))?.failureCode, "INTERRUPTED");
+});
+
+test("a browser draft cannot be replayed as a different signed-in operator", async () => {
+  const h = harness();
+  const scope = readRunEnvelope((await handleList(h.deps)).body)?.scope;
+  assert.match(scope ?? "", /^[a-f0-9]{64}$/);
+  const other = { id: "other", email: "other@example.test" };
+  const swapped = { ...h.deps, user: other, allowlist: [other] };
+  assert.notEqual(scope, readRunEnvelope((await handleList(swapped)).body)?.scope);
+  const response = await handleCreate(swapped, { task: "old draft", scope });
+  assert.equal(response.status, 403);
+  assert.equal(response.body.error, "OPERATOR_CHANGED");
+  assert.equal(h.scheduled.length, 0);
 });

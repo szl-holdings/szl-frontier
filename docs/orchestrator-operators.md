@@ -22,3 +22,11 @@ The Runs API compares a closed review against its stored task, target repository
 - `MISMATCH` withholds outputs and the review. Check the recorded run and step data before submitting another request. These checks never schedule a model call.
 
 The sender and verifier use the same request serialization. For each stage the server checks the recorded request hash against the reconstructed input, including the exact transcript reviewed by Nemotron. A worker result must also match the recorded response hash. Planner and reviewer replies are parsed into structured fields. Their original response text is not retained, so this check cannot independently reconstruct those two raw responses. Receipts remain unsigned and give no authority to run a proposal.
+
+## Recovering an interrupted run
+
+The executor runs inside the app process. A restart can interrupt a run. After more than 15 minutes without a heartbeat, listing, opening or cancelling a run records the interruption and frees its active slot. Starting new work also checks the operator's active slots, including runs outside the latest page. Opening a run affects only that run. Neither recovery nor refresh restarts model work.
+
+If a create response is lost, retry the same task from the same open panel. The browser reuses its request ID. After a reload or sign-in change, inspect the list before submitting again. A request reservation can use part of the call budget even if cancellation prevents dispatch. An already dispatched provider request may finish, but it cannot overwrite a cancelled or expired run.
+
+Hidden tabs stop reading. Returning to the panel checks the signed-in operator again. A changed account clears the draft and retry ID. A list failure hides stale results. A detail failure leaves the other runs and their cancellation controls available. After access is denied, use **Refresh runs** to check access again.

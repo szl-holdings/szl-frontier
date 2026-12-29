@@ -570,3 +570,17 @@ test("a delayed charge or planner acknowledgement cannot start more work", async
     assert.equal((await h.store.getRun(id))?.failureCode, "INTERRUPTED");
   }
 });
+
+test("cancellation while a charge acknowledgement is in flight prevents dispatch", async () => {
+  const h = harness([PLAN]);
+  const id = await started(h);
+  const save = h.store.updateRunIfActive;
+  h.store.updateRunIfActive = async (key, patch) => {
+    const ok = await save(key, patch);
+    if (patch.lease) assert.equal((await cancelRun(h.deps, id, "op1")).ok, true);
+    return ok;
+  };
+  await executeRun(h.deps, id);
+  assert.equal(h.calls.length, 0);
+  assert.equal((await h.store.getRun(id))?.state, "CANCELLED");
+});

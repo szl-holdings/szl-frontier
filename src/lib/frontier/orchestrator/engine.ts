@@ -191,7 +191,11 @@ export async function executeRun(deps: EngineDeps, runId: string): Promise<void>
       throw new RunFailure(err instanceof LeaseError ? err.code : "LEASE_ERROR");
     }
     await write({ lease: charged });
-    // A delayed charge acknowledgement must not start a new provider call.
+    // Recheck after a slow reservation. A cancellation can win while the
+    // database acknowledgement is in flight. Never refund an uncertain call.
+    const reserved = await store.getRun(runId);
+    if (!reserved || isTerminal(reserved.state)) throw new RunStopped();
+    if (deps.admission() !== null) throw new RunFailure("MODEL_DISABLED");
     await freshStamp();
     lease = charged;
   };
