@@ -264,6 +264,7 @@ export function readyPayload(opts: { catalogLoaded: boolean; engineHydratable: b
 }
 
 export type HeadObservation = { sha: string; observedAt: string };
+export const HEAD_FRESH_MS = 90_000;
 
 function isoTime(value: unknown): value is string {
   return typeof value === "string" && Number.isFinite(Date.parse(value)) &&
@@ -273,7 +274,7 @@ function isoTime(value: unknown): value is string {
 export function sourcePayload(opts?: {
   deploymentSourceRevision?: string | null;
   githubHead?: HeadObservation | null;
-}) {
+}, now = Date.now()) {
   const deployRaw = opts?.deploymentSourceRevision ?? null;
   const deploymentSourceRevision = classifySha(deployRaw) ? deployRaw : null;
   const deploymentSourceRevisionClass: HeadClass = deploymentSourceRevision
@@ -285,7 +286,8 @@ export function sourcePayload(opts?: {
       : "DRIFT"
     : "UNAVAILABLE";
   const head = opts?.githubHead;
-  const observation = head && classifySha(head.sha) && isoTime(head.observedAt) ? head : null;
+  const age = head && isoTime(head.observedAt) ? now - Date.parse(head.observedAt) : NaN;
+  const observation = head && classifySha(head.sha) && age >= 0 && age < HEAD_FRESH_MS ? head : null;
   const liveGitHubHead = observation?.sha ?? null;
   const headMatch: HeadMatch = liveGitHubHead && deploymentSourceRevision
     ? liveGitHubHead === deploymentSourceRevision ? "MATCH" : "DRIFT"
@@ -306,7 +308,7 @@ export function sourcePayload(opts?: {
     sourceContentFilesRead: 0,
     fileAuditComplete: false,
     runtimeVerified: false,
-    checkedAt: new Date().toISOString(),
+    checkedAt: new Date(now).toISOString(),
     note: "headMatch compares the deployment with GitHub main at the observation time. reconciledPinMatch compares it with the historical inspection pin. Neither authorizes promotion.",
   };
 }
@@ -322,8 +324,7 @@ export function checkedSourceSnapshot(value: unknown) {
   const expected = sourcePayload({
     deploymentSourceRevision: classifySha(doc.deploymentSourceRevision) ? doc.deploymentSourceRevision : null,
     githubHead,
-  });
-  expected.checkedAt = doc.checkedAt;
+  }, Date.parse(doc.checkedAt));
   for (const [key, field] of Object.entries(expected)) {
     if (key !== "note" && doc[key] !== field) return null;
   }

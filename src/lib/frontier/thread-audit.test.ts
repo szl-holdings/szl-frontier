@@ -110,6 +110,22 @@ test("only independent main and deployment observations determine live parity", 
   }
 });
 
+test("head freshness is checked at assembly, including time spent waiting on deployment", () => {
+  const now = Date.parse("2026-01-02T00:00:00Z");
+  const sha = "e".repeat(40);
+  const atAge = (age: number) => sourcePayload({
+    deploymentSourceRevision: sha,
+    githubHead: { sha, observedAt: new Date(now - age).toISOString() },
+  }, now);
+  assert.equal(atAge(89_999).headMatch, "MATCH");
+  for (const age of [90_000, -1]) {
+    assert.equal(atAge(age).headMatch, "UNAVAILABLE");
+    assert.equal(checkedSourceSnapshot({
+      ...atAge(0), liveGitHubHeadObservedAt: new Date(now - age).toISOString(),
+    }), null);
+  }
+});
+
 test("the panel refuses inconsistent source or qualification evidence", () => {
   const sha = "a".repeat(40);
   const doc = sourcePayload({

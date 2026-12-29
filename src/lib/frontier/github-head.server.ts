@@ -1,10 +1,9 @@
 import {
-  classifySha, readSourceJson, SOURCE, type DeploymentTransport, type HeadObservation,
+  classifySha, HEAD_FRESH_MS, readSourceJson, SOURCE, type DeploymentTransport, type HeadObservation,
 } from "./source.ts";
 
 const REPO_URL = "https://api.github.com/repos/" + SOURCE.repository;
 export const MAIN_REF_URL = REPO_URL + "/git/ref/heads/main";
-const CACHE_MS = 90_000;
 
 /** Share in-flight requests and budget anonymous API calls per server process.
  * Cache failed attempts too. Never return a previous SHA on refresh failure. */
@@ -19,7 +18,7 @@ export function createHeadReader(
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 4_000);
     const url = new URL(MAIN_REF_URL);
-    let until = started + CACHE_MS;
+    let until = started + HEAD_FRESH_MS;
     let result: HeadObservation | null = null;
     try {
       const response = await transport(url, {

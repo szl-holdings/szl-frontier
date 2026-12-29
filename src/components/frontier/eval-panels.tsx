@@ -4,7 +4,7 @@ import { Card, CardBody, CardHeader, CardTitle } from "@/components/ui/card";
 import { programSummary } from "@/lib/frontier/codex-program";
 import { observeEstate } from "@/lib/frontier/estate-observe";
 import { mintMembershipIdentityPin } from "@/lib/frontier/estate-pin";
-import { SOURCE, checkedSourceSnapshot, healthPayload, readyPayload, sourcePayload } from "@/lib/frontier/source";
+import { HEAD_FRESH_MS, SOURCE, checkedSourceSnapshot, healthPayload, readyPayload, sourcePayload } from "@/lib/frontier/source";
 import { composeTriad, spaceTriadContract } from "@/lib/frontier/triad";
 import { threadAuditContract } from "@/lib/frontier/thread-audit";
 import { WORKSTREAMS, workstreamSummary } from "@/lib/frontier/workstreams";
@@ -219,16 +219,20 @@ export function ThreadAuditPanel() {
   const [observation, setObservation] = useState<{
     attempt: number;
     source: ReturnType<typeof checkedSourceSnapshot>;
+    expired?: boolean;
   } | null>(null);
   const busy = observation?.attempt !== attempt;
   const source = busy ? null : observation?.source;
   useEffect(() => {
     const controller = new AbortController();
     let mounted = true;
+    const started = performance.now();
+    let expiry: ReturnType<typeof setTimeout> | undefined;
     const timer = setTimeout(() => controller.abort(), 8_000);
     async function load() {
       const response = await fetch("/api/source", {
-        cache: "no-store", credentials: "omit", redirect: "error", signal: controller.signal,
+        cache: "no-store", mode: "same-origin", credentials: "same-origin",
+        redirect: "error", signal: controller.signal,
       });
       if (response.status !== 200 || response.redirected ||
           response.headers.get("content-type")?.split(";")[0].trim() !== "application/json") return null;
@@ -236,11 +240,22 @@ export function ThreadAuditPanel() {
     }
     void load().catch(() => null).then((result) => {
       clearTimeout(timer);
-      if (mounted) setObservation({ attempt, source: result });
+      if (!mounted) return;
+      // Both timestamps use the server clock. Subtract the whole round trip
+      // conservatively so a slow response cannot extend a cached comparison.
+      if (result?.liveGitHubHeadObservedAt) {
+        const age = Date.parse(result.checkedAt) - Date.parse(result.liveGitHubHeadObservedAt);
+        const remaining = HEAD_FRESH_MS - age - (performance.now() - started);
+        const expire = () => setObservation({ attempt, source: null, expired: true });
+        if (remaining <= 0) return expire();
+        expiry = setTimeout(expire, remaining);
+      }
+      setObservation({ attempt, source: result });
     });
     return () => {
       mounted = false;
       clearTimeout(timer);
+      clearTimeout(expiry);
       controller.abort();
     };
   }, [attempt]);
@@ -252,7 +267,8 @@ export function ThreadAuditPanel() {
           <div>
             <h2 className="font-semibold">Deployment comparison</h2>
             <p className="text-sm text-muted" role="status">
-              {busy ? "Checking source revisions…" : !source ? "Source check failed. Try again." :
+              {busy ? "Checking source revisions…" : observation?.expired ? "Comparison expired. Refresh source." :
+                !source ? "Source check failed. Try again." :
                 source.headMatch === "MATCH" ? "Deployment matches GitHub main." :
                 source.headMatch === "DRIFT" ? "Deployment differs from GitHub main." :
                 "Both revisions are needed to compare."}
