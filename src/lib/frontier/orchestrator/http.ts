@@ -51,6 +51,7 @@ function summary(run: RunRecord, nowMs: number, steps: StepRecord[], evidence: R
     state: view.state,
     failureCode: view.failureCode,
     evidence,
+    latestReceipt: evidence === "MISMATCH" ? null : run.receipts.at(-1)?.digestSha256 ?? null,
     verdict: evidence === "MISMATCH" ? null : view.verdict,
     reviewReasons: evidence === "MISMATCH" ? [] : view.reviewReasons,
     createdAt: view.createdAt,

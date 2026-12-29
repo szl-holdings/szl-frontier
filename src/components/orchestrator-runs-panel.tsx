@@ -9,6 +9,8 @@ import {
   readRunEnvelope,
   refusalMessage,
   reviewBadge,
+  sameSnapshot,
+  pollDelay,
   evidenceLabel,
   stepNote,
   type RunDetail,
@@ -17,7 +19,6 @@ import {
 } from "@/lib/frontier/orchestrator/run-view";
 
 const RUNS_URL = "/api/orchestrator/runs";
-const POLL_MS = 3_000;
 const MAX_TASK_CHARS = 4_000;
 
 type Reply = { ok: true; data: RunEnvelope } | { ok: false; message: string; status: number };
@@ -61,51 +62,64 @@ export function OrchestratorRunsPanel() {
   const [tick, setTick] = useState(0);
   const reload = () => setTick((n) => n + 1);
 
+  const [readError, setReadError] = useState<string | null>(null);
   useEffect(() => {
     let active = true;
+    let failures = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    function scheduleRead(delay: number | null) {
+      if (active && delay !== null) timer = setTimeout(load, delay);
+    }
+    function unavailable(message: string, status: number) {
+      setCanStart(null);
+      setDetail(null);
+      if (status === 401 || status === 403) {
+        setBlocked(message);
+        setRuns([]);
+        return;
+      }
+      setReadError(message);
+      scheduleRead(pollDelay(++failures, false));
+    }
     async function load() {
       const list = await call(RUNS_URL);
       if (!active) return;
-      if (!list.ok) {
-        setCanStart(null);
-        setDetail(null);
-        setRuns([]);
-        // Signed out or not an operator: say so once and stop asking.
-        if (list.status === 401 || list.status === 403) setBlocked(list.message);
-        else setNotice(list.message);
-        return;
-      }
+      if (!list.ok) return unavailable(list.message, list.status);
+      if (!Array.isArray(list.data.runs)) return unavailable("Run list unavailable.", 0);
+      const rows = list.data.runs;
       setBlocked(null);
       setCanStart(list.data.canStart === true);
-      setRuns(list.data.runs ?? []);
-      if (!openId) return;
-      const one = await call(`${RUNS_URL}/${encodeURIComponent(openId)}`);
-      if (!active) return;
-      if (!one.ok || one.data.run?.id !== openId) {
-        setDetail(null);
-        setNotice(one.ok ? "Run details did not match this request." : one.message);
-        setOpenId(null);
-        if (!one.ok && (one.status === 401 || one.status === 403)) {
-          setBlocked(one.message);
-          setRuns([]);
-          setCanStart(null);
+      setRuns(rows);
+      const row = rows.find((run) => run.id === openId);
+      if (row && openId) {
+        const one = await call(`${RUNS_URL}/${encodeURIComponent(openId)}`);
+        if (!active) return;
+        if (!one.ok) {
+          if (one.status === 404) {
+            setDetail(null);
+            setOpenId(null);
+            setNotice(one.message);
+            return;
+          }
+          return unavailable(one.message, one.status);
         }
-        return;
+        const next = one.data.run ?? null;
+        if (!sameSnapshot(row, next)) return unavailable("Run changed. Refreshing details.", 0);
+        setDetail(next);
+      } else {
+        setDetail(null);
+        if (openId) setOpenId(null);
       }
-      setDetail(one.data.run);
+      failures = 0;
+      setReadError(null);
+      scheduleRead(pollDelay(0, rows.some((run) => isActiveState(run.state))));
     }
     void load();
     return () => {
       active = false;
+      if (timer !== undefined) clearTimeout(timer);
     };
   }, [openId, tick]);
-
-  const anyActive = runs.some((run) => isActiveState(run.state));
-  useEffect(() => {
-    if (!anyActive || blocked) return;
-    const timer = setInterval(() => setTick((n) => n + 1), POLL_MS);
-    return () => clearInterval(timer);
-  }, [anyActive, blocked]);
 
   async function submit() {
     if (!canStart) return;
@@ -190,7 +204,12 @@ export function OrchestratorRunsPanel() {
                 {notice}
               </p>
             ) : null}
-            {runs.length === 0 ? (
+            {readError ? (
+              <div role="alert" className="space-y-2 text-sm text-deny">
+                <p>{readError} Retrying automatically.</p>
+                <Button size="sm" variant="secondary" onClick={reload}>Retry now</Button>
+              </div>
+            ) : runs.length === 0 ? (
               <p className="text-sm text-muted">No runs yet.</p>
             ) : (
               <ul className="space-y-2">
@@ -227,7 +246,7 @@ export function OrchestratorRunsPanel() {
                           </Button>
                         ) : null}
                       </div>
-                      {open ? <RunDetails detail={detail?.id === run.id ? detail : null} /> : null}
+                      {open ? <RunDetails detail={sameSnapshot(run, detail) ? detail : null} /> : null}
                     </li>
                   );
                 })}

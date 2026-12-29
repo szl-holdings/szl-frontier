@@ -6,6 +6,7 @@ export const RUN_SCHEMA = "szl.frontier.orchestrator-run/v1";
 
 export type RunSummary = {
   evidence?: ReviewEvidence;
+  latestReceipt?: string | null;
   executed: false;
   id: string;
   task: string;
@@ -144,4 +145,18 @@ export function evidenceLabel(run: RunDetail): string {
   if (run.evidence === "MATCHED") return "Recorded review matches the task and outputs. Unsigned.";
   if (run.receipts.length === 0) return "No receipts yet.";
   return "No complete review confirmed.";
+}
+
+/** Never let an earlier detail request overrule a more recent list snapshot. */
+export function sameSnapshot(row: RunSummary, detail: RunDetail | null): detail is RunDetail {
+  return !!detail && row.id === detail.id && row.updatedAt === detail.updatedAt &&
+    row.task === detail.task && row.target === detail.target && row.state === detail.state &&
+    row.evidence === detail.evidence && row.latestReceipt === detail.latestReceipt &&
+    row.verdict === detail.verdict && row.callsUsed === detail.callsUsed;
+}
+
+/** A momentary list failure should not retire the refresh loop. */
+export function pollDelay(transientFailures: number, active: boolean): number | null {
+  if (transientFailures > 0) return Math.min(30_000, 3_000 * 2 ** Math.min(transientFailures - 1, 4));
+  return active ? 3_000 : null;
 }
