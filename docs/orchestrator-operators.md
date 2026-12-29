@@ -21,7 +21,7 @@ The Runs API compares a closed review against its stored task, target repository
 - `INCOMPLETE` includes active, interrupted, cancelled and failed runs. Historical plans without a recorded target cannot confirm the full result. Preserve them as history.
 - `MISMATCH` withholds outputs and the review. Check the recorded run and step data before submitting another request. These checks never schedule a model call.
 
-The sender and verifier use the same request serialization. For each stage the server checks the recorded request hash against the reconstructed input, including the exact transcript reviewed by Nemotron. A worker result must also match the recorded response hash. Planner and reviewer replies are parsed into structured fields. Their original response text is not retained, so this check cannot independently reconstruct those two raw responses. Receipts remain unsigned and give no authority to run a proposal.
+The sender and verifier use the same request serialization. Version 2 requests direct Kimi answers within the original token limits. Earlier bound runs still verify against the original request bytes. Truncated answers cannot pass review. For each stage the server checks the recorded request hash against the reconstructed input, including the exact transcript reviewed by Nemotron. A worker result must also match the recorded response hash. Planner and reviewer replies are parsed into structured fields. Their original response text is not retained, so this check cannot independently reconstruct those two raw responses. Receipts remain unsigned and give no authority to run a proposal.
 
 ## Recovering an interrupted run
 

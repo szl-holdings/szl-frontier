@@ -133,13 +133,16 @@ export async function reviewEvidence(
   };
   try {
     const plan = bodyAt(0, "orchestrator-plan");
+    // Unversioned bound receipts were issued before direct Kimi answers.
+    if (plan.requestVersion !== undefined && plan.requestVersion !== 2) return "MISMATCH";
+    const version = plan.requestVersion === 2 ? 2 : 1;
     const planner = modelId(plan.model);
     const instructions = steps.map(({ kind, instruction }) => ({ kind, instruction }));
     if (!planner || plan.stepCount !== steps.length ||
         plan.taskSha256 !== await sha256Hex(run.task) ||
         plan.planSha256 !== await sha256Hex(stableCanonical(instructions))) return "MISMATCH";
     if (plan.target !== run.target) return "MISMATCH";
-    await checkCompletion(plan, DEFAULT_PLANNER_MODEL, planRequest(String(plan.model), run.task));
+    await checkCompletion(plan, DEFAULT_PLANNER_MODEL, planRequest(String(plan.model), run.task, version));
     for (const [i, step] of steps.entries()) {
       const code = step.kind === "code";
       const row = bodyAt(i + 1, code ? "orchestrator-proposal" : "orchestrator-analysis");
@@ -147,7 +150,7 @@ export async function reviewEvidence(
           (!code && step.kind !== "analysis") || step.state !== (code ? "PROPOSED" : "DONE") ||
           typeof step.output !== "string" || !step.output.trim() || row.executed !== false ||
           row.model !== plan.model || row.outputSha256 !== await sha256Hex(step.output)) return "MISMATCH";
-      await checkCompletion(row, DEFAULT_PLANNER_MODEL, workerRequest(String(row.model), run.task, step), step.output);
+      await checkCompletion(row, DEFAULT_PLANNER_MODEL, workerRequest(String(row.model), run.task, step, version), step.output);
     }
     const review = bodyAt(steps.length + 1, "orchestrator-review");
     const reviewer = modelId(review.model);
@@ -172,9 +175,15 @@ export async function reviewEvidence(
 /** The persisted schema depends on these request bytes. Keep v1 available
  * for prior runs if a later version changes prompts or sampling parameters.
  */
-export function planRequest(planner: string, task: string): OllamaRequest {
+export const REQUEST_VERSION = 2;
+function directAnswer(planner: string, version: 1 | 2) {
+  return version === 2 && modelId(planner) === DEFAULT_PLANNER_MODEL ? { think: false as const } : {};
+}
+
+export function planRequest(planner: string, task: string, version: 1 | 2 = REQUEST_VERSION): OllamaRequest {
   return {
     model: planner,
+    ...directAnswer(planner, version),
     maxTokens: 2048,
     temperature: 0,
     messages: [
@@ -184,10 +193,11 @@ export function planRequest(planner: string, task: string): OllamaRequest {
   };
 }
 
-export function workerRequest(planner: string, task: string, step: StepRecord): OllamaRequest {
+export function workerRequest(planner: string, task: string, step: StepRecord, version: 1 | 2 = REQUEST_VERSION): OllamaRequest {
   const proposal = step.kind === "code";
   return {
     model: planner,
+    ...directAnswer(planner, version),
     maxTokens: proposal ? 2048 : 1024,
     temperature: 0.2,
     messages: [

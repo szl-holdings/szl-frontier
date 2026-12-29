@@ -448,6 +448,8 @@ test("every result must match the producing model and the independent review", a
     reviewEvidence({ ...run, receipts }, steps, await verifyChain(receipts));
   assert.equal(await verify(run.receipts), "MATCHED");
   for (const [index, change] of [
+    [0, {requestVersion: 3}],
+    [0, {requestVersion: undefined}],
     [1, {model: "different-worker"}],
     [2, {executed: true}],
     [2, {stepIndex: 0}],
@@ -464,7 +466,7 @@ test("every result must match the producing model and the independent review", a
       const body = link.payload.body as Record<string, unknown>;
       receipts.push(await chainReceipt({
         prev: receipts.at(-1) ?? null, kind: link.kind,
-        body: i === index ? { ...body, ...change } : body,
+        body: i === index ? JSON.parse(JSON.stringify({ ...body, ...change })) : body,
       }));
     }
     assert.equal((await verifyChain(receipts)).ok, true);
@@ -583,4 +585,28 @@ test("cancellation while a charge acknowledgement is in flight prevents dispatch
   await executeRun(h.deps, id);
   assert.equal(h.calls.length, 0);
   assert.equal((await h.store.getRun(id))?.state, "CANCELLED");
+});
+
+test("older bound Kimi requests verify with their original bytes", async () => {
+  const h = harness([PLAN, ANSWER, AGREE]);
+  const id = await started(h);
+  await executeRun(h.deps, id);
+  const run = (await h.store.getRun(id))!;
+  const steps = await h.store.getSteps(id);
+  assert.deepEqual(h.calls.map(req => req.think), [false, false, false]);
+  const legacy: ChainLink[] = [];
+  for (const [index, link] of run.receipts.entries()) {
+    const body = { ...link.payload.body as Record<string, unknown> };
+    if (index < 2) {
+      delete body.requestVersion;
+      const req = { ...h.calls[index] };
+      delete req.think;
+      const original = await ok(index === 0 ? PLAN : ANSWER, req);
+      assert.ok(original.ok);
+      body.completion = original.receipt.payload;
+      body.completionDigestSha256 = original.receipt.digestSha256;
+    }
+    legacy.push(await chainReceipt({ kind: link.kind, prev: legacy.at(-1) ?? null, body }));
+  }
+  assert.equal(await reviewEvidence({ ...run, receipts: legacy }, steps, await verifyChain(legacy)), "MATCHED");
 });

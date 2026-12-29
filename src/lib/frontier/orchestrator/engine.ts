@@ -10,7 +10,7 @@
 import type { OllamaRequest, OllamaResult } from "../../ai/ollama-client.ts";
 import { consumeCall, issueEvaluationLease, LeaseError } from "../leases.ts";
 import { sha256Hex, stableCanonical, type ReceiptKind } from "../receipt-envelope.ts";
-import { chainReceipt, DEFAULT_PLANNER_MODEL, DEFAULT_REVIEWER_MODEL, planRequest, workerRequest, reviewRequest, type ChainLink } from "./receipt-chain.ts";
+import { chainReceipt, REQUEST_VERSION, DEFAULT_PLANNER_MODEL, DEFAULT_REVIEWER_MODEL, planRequest, workerRequest, reviewRequest, type ChainLink } from "./receipt-chain.ts";
 import {
   parsePlan,
   parseVerdict,
@@ -241,6 +241,7 @@ export async function executeRun(deps: EngineDeps, runId: string): Promise<void>
     await freshStamp();
     await store.putSteps(runId, steps);
     await receipt("orchestrator-plan", {
+      requestVersion: REQUEST_VERSION,
       model: planner,
       target: first.target,
       taskSha256: await sha256Hex(first.task),
