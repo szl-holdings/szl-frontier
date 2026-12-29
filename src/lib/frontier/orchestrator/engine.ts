@@ -8,6 +8,7 @@
  * hash-only receipt to the run's chain. Nothing here grants authority.
  */
 import type { OllamaRequest, OllamaResult } from "../../ai/ollama-client.ts";
+import { isPersistableText } from "../../persistable-text.ts";
 import { consumeCall, issueEvaluationLease, LeaseError } from "../leases.ts";
 import { sha256Hex, stableCanonical, type ReceiptKind } from "../receipt-envelope.ts";
 import { chainReceipt, REQUEST_VERSION, DEFAULT_PLANNER_MODEL, DEFAULT_REVIEWER_MODEL, planRequest, workerRequest, reviewRequest, type ChainLink } from "./receipt-chain.ts";
@@ -63,7 +64,7 @@ export function withStaleCheck(run: RunRecord, nowMs: number): RunRecord {
 
 export async function startRun(deps: EngineDeps, input: StartInput): Promise<StartResult> {
   const task = input.task.trim();
-  if (task.includes("\u0000")) return { ok: false, code: "INVALID_BODY" };
+  if (!isPersistableText(task)) return { ok: false, code: "INVALID_BODY" };
   if (!task) return { ok: false, code: "TASK_EMPTY" };
   if (task.length > MAX_TASK_CHARS) return { ok: false, code: "TASK_TOO_LONG" };
   if (!ALLOWED_TARGETS.includes(input.target)) return { ok: false, code: "TARGET_DENIED" };
@@ -203,6 +204,7 @@ export async function executeRun(deps: EngineDeps, runId: string): Promise<void>
     const result = await deps.complete(req, beforeAttempt);
     await write({}); // the run may have been cancelled while the model was answering
     if (!result.ok) throw new RunFailure(`MODEL_${result.code}`);
+    if (!isPersistableText(result.text)) throw new RunFailure("MODEL_BAD_RESPONSE");
     return result;
   };
   /** The close receipt and the final state are one write, so they cannot disagree. */

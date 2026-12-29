@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { boundedJson } from "../../actions/bounded-json.ts";
 import { completeOllama, ollamaAdmission, type OllamaResult } from "../../ai/ollama-client.ts";
 import { evidenceLabel, readRunEnvelope, reviewBadge, stateBadge } from "./run-view.ts";
 import { createMemoryStore } from "./store.ts";
@@ -109,6 +110,22 @@ test("a third active run is 429 RUN_LIMIT, unscheduled, with no row", async () =
   assert.equal(body(r).error, "RUN_LIMIT");
   assert.equal(h.scheduled.length, 2);
   assert.equal((await h.store.listRuns("u1", 10)).length, 2);
+});
+
+test("escaped NUL and lone surrogates in a task are refused before storage or scheduling", async () => {
+  const h = harness();
+  const submit = async (task: string) => handleCreate(h.deps, await boundedJson(new Request("https://example.test/", {
+    method: "POST", headers: { "content-type": "application/json" }, body: '{"task":"' + task + '"}',
+  }), 20_000));
+  for (const task of ["a\\u0000b", "a\\ud800b", "a\\udfffb"]) {
+    const reply = await submit(task);
+    assert.equal(reply.status, 400);
+    assert.equal(reply.body.error, "INVALID_BODY");
+  }
+  assert.deepEqual(h.scheduled, []);
+  assert.deepEqual(await h.store.listRuns(OP.id, 10), []);
+  assert.equal((await submit("a\\ud83d\\ude80b")).status, 202);
+  assert.equal((await h.store.getRun(h.scheduled[0]))?.task, "a🚀b");
 });
 
 test("list returns only the caller's runs, newest first, without steps or receipts", async () => {
@@ -399,6 +416,45 @@ test("a malformed link affects only the corresponding summary", async () => {
   assert.deepEqual(rows?.map(row => row.evidence), ["MISMATCH", "MATCHED"]);
 });
 
+test("valid Unicode and truncated review reasons still match after reopening SQL storage", async () => {
+  const { PGlite } = await import("@electric-sql/pglite");
+  const { createSqlStore } = await import("./sql-store.ts");
+  const pg = new PGlite();
+  try {
+    await pg.waitReady;
+    const reopen = () => createSqlStore(async () => ({
+      query: async <T>(text: string, params: unknown[]) => (await pg.query<T>(text, params)).rows,
+    }));
+    const h = harness();
+    h.engine.store = reopen();
+    const prefix = "x".repeat(999);
+    const replies = [
+      JSON.stringify({ steps: [{ kind: "code", instruction: "Draft a test 🚀" }] }),
+      "Check that 🚀 round-trips.",
+      JSON.stringify({ verdict: "AGREE", reasons: [prefix + "🚀", "Valid 🚀"] }),
+    ];
+    h.engine.complete = (req, beforeAttempt) => completeOllama(req, {
+      env: { OLLAMA_BASE_URL: "http://127.0.0.1:11434", SZL_ORCHESTRATOR_ALLOW_CLOUD: "1" },
+      beforeAttempt,
+      fetch: async (_url, init) => Response.json({
+        model: JSON.parse(String(init?.body)).model,
+        message: { role: "assistant", content: replies.shift() }, done: true, done_reason: "stop",
+      }),
+    });
+    assert.equal((await handleCreate(h.deps, { task: "Test 🚀" })).status, 202);
+    const [id] = h.scheduled;
+    await executeRun(h.engine, id);
+    h.engine.store = reopen();
+    const run = readRunEnvelope((await handleGet(h.deps, id)).body)?.run;
+    assert.equal(run?.evidence, "MATCHED");
+    assert.equal(run?.steps[0].output, "Check that 🚀 round-trips.");
+    assert.deepEqual(run?.reviewReasons, [prefix, "Valid 🚀"]);
+    assert.equal(run?.callsUsed, 3);
+  } finally {
+    await pg.close();
+  }
+});
+
 test("a reopened SQL store hides changed output even with an intact receipt chain", async () => {
   const { h, id, run: saved, steps: originalSteps } = await reviewed();
   const { PGlite } = await import("@electric-sql/pglite");
@@ -452,4 +508,37 @@ test("a browser draft cannot be replayed as a different signed-in operator", asy
   assert.equal(response.status, 403);
   assert.equal(response.body.error, "OPERATOR_CHANGED");
   assert.equal(h.scheduled.length, 0);
+});
+
+test("a provider wait beyond policy closes the run and a replay cannot charge again", async () => {
+  const h = harness();
+  const request = { task: "Propose a range check", requestId: "provider-wait-replay-1" };
+  let calls = 0;
+  h.engine.complete = (req, beforeAttempt) => completeOllama(req, {
+    env: { OLLAMA_BASE_URL: "http://127.0.0.1:11434", SZL_ORCHESTRATOR_ALLOW_CLOUD: "1" },
+    beforeAttempt,
+    fetch: async () => {
+      calls++;
+      return new Response(null, { status: 429, headers: { "Retry-After": "60" } });
+    },
+    sleep: async () => assert.fail("unexpected retry"),
+  });
+  assert.equal((await handleCreate(h.deps, request)).status, 202);
+  const id = h.scheduled[0];
+  await executeRun(h.engine, id);
+  const replay = await handleCreate(h.deps, request);
+  assert.equal(replay.status, 200);
+  const run = readRunEnvelope(replay.body)?.run;
+  assert.ok(run);
+  assert.equal(run.failureCode, "MODEL_RETRY_AFTER_LIMIT");
+  assert.equal(run.state, "FAILED");
+  assert.equal(run.callsUsed, 1);
+  assert.equal(run.chain.ok, true);
+  assert.equal(run.evidence, "INCOMPLETE");
+  assert.equal(run.executed, false);
+  assert.equal(run.receipts.at(-1)?.kind, "orchestrator-close");
+  assert.deepEqual(reviewBadge(run), { label: "Failed: the provider requested a longer wait than this run allows", tone: "deny" });
+  assert.equal(calls, 1);
+  assert.deepEqual(h.scheduled, [id]);
+  assert.equal(await h.store.countActive(OP.id), 0);
 });
