@@ -3,7 +3,7 @@
  *
  * Operator task -> planner writes a strict JSON plan -> analysis steps are
  * answered by the planner model, code is proposed as inert text -> the reviewer returns AGREE / DISAGREE / ABSTAIN. The verdict
- * is advisory: it decides COMPLETE vs DISPUTED and nothing else. Every model
+ * is advisory and cannot execute code. Every model
  * call is counted against the run's lease, and every stage appends a
  * hash-only receipt to the run's chain. Nothing here grants authority.
  */
@@ -47,9 +47,9 @@ export type EngineDeps = {
   reviewerModel?: string;
 };
 
-export type StartInput = { operatorId: string; operatorEmail: string; task: string; target: string };
-export type StartRefusal = "TASK_EMPTY" | "TASK_TOO_LONG" | "TARGET_DENIED" | "RUN_LIMIT" | "SAME_MODEL" | "MODEL_DISABLED" | "INVALID_BODY";
-export type StartResult = { ok: true; run: RunRecord } | { ok: false; code: StartRefusal };
+export type StartInput = { operatorId: string; operatorEmail: string; task: string; target: string; requestId?: string };
+export type StartRefusal = "TASK_EMPTY" | "TASK_TOO_LONG" | "TARGET_DENIED" | "RUN_LIMIT" | "SAME_MODEL" | "MODEL_DISABLED" | "INVALID_BODY" | "REQUEST_CONFLICT";
+export type StartResult = { ok: true; run: RunRecord; replay?: boolean } | { ok: false; code: StartRefusal };
 
 const models = (deps: EngineDeps) => ({
   planner: deps.plannerModel ?? DEFAULT_PLANNER_MODEL,
@@ -87,8 +87,11 @@ export async function startRun(deps: EngineDeps, input: StartInput): Promise<Sta
   }
 
   const nowIso = isoNow(deps);
+  const id = input.requestId
+    ? await sha256Hex(stableCanonical([input.operatorId, input.requestId]))
+    : deps.newId();
   const run: RunRecord = {
-    id: deps.newId(),
+    id,
     operatorId: input.operatorId,
     operatorEmail: input.operatorEmail,
     task,
@@ -112,6 +115,13 @@ export async function startRun(deps: EngineDeps, input: StartInput): Promise<Sta
   };
   // The store admits the run only while the operator is under the limit, atomically.
   if (!(await deps.store.createRunWithinLimit(run, MAX_ACTIVE_RUNS))) {
+    if (input.requestId) {
+      const prior = await deps.store.getRun(id);
+      if (prior && prior.operatorId === input.operatorId) {
+        if (prior.task !== task || prior.target !== input.target) return {ok:false, code:"REQUEST_CONFLICT"};
+        return {ok:true, run:prior, replay:true};
+      }
+    }
     return { ok: false, code: "RUN_LIMIT" };
   }
   return { ok: true, run };
@@ -204,8 +214,9 @@ export async function executeRun(deps: EngineDeps, runId: string): Promise<void>
     receipts = next;
   };
 
+  // Only a confirmed claimant may record a terminal outcome.
+  if (!(await store.claimRun(runId, isoNow(deps)))) return;
   try {
-    if (!(await store.claimRun(runId, isoNow(deps)))) return;
     if (deps.admission() !== null) throw new RunFailure("MODEL_DISABLED");
     if (planner.replace(/:cloud$/, "") === reviewer.replace(/:cloud$/, "")) throw new RunFailure("SAME_MODEL");
     const planned = await call({
@@ -261,14 +272,15 @@ export async function executeRun(deps: EngineDeps, runId: string): Promise<void>
       }
       step.state = proposal ? "PROPOSED" : "DONE";
       step.output = answered.text;
-      await store.updateStep(runId, step.index, { state: step.state, output: step.output });
-      await receipt(proposal ? "orchestrator-proposal" : "orchestrator-analysis", {
+      const next = [...receipts, await link(proposal ? "orchestrator-proposal" : "orchestrator-analysis", {
         executed: false,
         model: planner,
         stepIndex: step.index,
         outputSha256: await sha256Hex(answered.text),
         completionDigestSha256: answered.receipt.digestSha256,
-      });
+      })];
+      if (!(await store.commitStep(runId, step, next, isoNow(deps)))) throw new RunStopped();
+      receipts = next;
     }
 
     await advance("REVIEWING");

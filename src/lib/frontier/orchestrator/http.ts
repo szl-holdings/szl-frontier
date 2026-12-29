@@ -82,7 +82,8 @@ export async function handleCreate(deps: HttpDeps, body: unknown): Promise<HttpR
   const who = gate(deps);
   if ("status" in who) return who;
   if (!body || typeof body !== "object" || Array.isArray(body)) return refuse(400, "INVALID_BODY");
-  const { task, target, ...rest } = body as { task?: unknown; target?: unknown };
+  const { task, target, requestId, ...rest } = body as { task?: unknown; target?: unknown; requestId?: unknown };
+  if (requestId !== undefined && (typeof requestId !== "string" || !/^[a-zA-Z0-9_-]{16,80}$/.test(requestId))) return refuse(400, "INVALID_BODY");
   if (typeof task !== "string" || Object.keys(rest).length > 0) return refuse(400, "INVALID_BODY");
   if (target !== undefined && typeof target !== "string") return refuse(400, "INVALID_BODY");
 
@@ -90,11 +91,16 @@ export async function handleCreate(deps: HttpDeps, body: unknown): Promise<HttpR
     operatorId: who.user.id,
     operatorEmail: who.user.email ?? "",
     task,
+    requestId,
     target: target ?? ALLOWED_TARGETS[0],
   });
-  if (!started.ok) return refuse(started.code === "RUN_LIMIT" ? 429 : started.code === "MODEL_DISABLED" ? 503 : 400, started.code);
+  if (!started.ok) {
+    const status = { RUN_LIMIT: 429, MODEL_DISABLED: 503, REQUEST_CONFLICT: 409 };
+    return refuse(status[started.code as keyof typeof status] ?? 400, started.code);
+  }
+  if (started.replay) return { status: 200, body: envelope({ run: await detail(deps, started.run) }) };
   deps.schedule(started.run.id);
-  return { status: 202, body: envelope({ run: summary(started.run, deps.engine.now(), []) }) };
+  return { status: 202, body: envelope({ run: await detail(deps, started.run) }) };
 }
 
 export async function handleList(deps: HttpDeps): Promise<HttpResult> {

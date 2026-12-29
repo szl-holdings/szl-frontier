@@ -193,3 +193,22 @@ for (const [name, make] of backends) {
     assert.equal(await store.updateRunIfActive("a", { state: "COMPLETE" }), false);
   });
 }
+
+for (const [name, make] of backends) {
+  test(name + " commits output and receipt together and refuses a late result", async () => {
+    const store = await make();
+    const when = "2026-12-28T10:00:00.000Z";
+    await store.createRun(run("a","op1",when,"WORKING"));
+    await store.putSteps("a",steps("a"));
+    const {chainReceipt} = await import("./receipt-chain.ts");
+    const link = await chainReceipt({kind:"orchestrator-proposal",body:{executed:false},producedAt:when,prev:null});
+    const proposal = {...steps("a")[1],state:"PROPOSED" as const, output:"draft"};
+    assert.equal(await store.commitStep("a",proposal,[link],when),true);
+    assert.equal((await store.getSteps("a"))[1].output, "draft");
+    assert.deepEqual((await store.getRun("a"))?.receipts,[link]);
+    await store.updateRun("a",{state:"CANCELLED"});
+    assert.equal(await store.commitStep("a",{...proposal,index:0},[],when),false);
+    assert.equal((await store.getSteps("a"))[0].output,null);
+    assert.deepEqual((await store.getRun("a"))?.receipts,[link]);
+  });
+}

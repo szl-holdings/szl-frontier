@@ -90,6 +90,34 @@ function isAbort(err: unknown): boolean {
   return name === "TimeoutError" || name === "AbortError";
 }
 
+const MAX_RESPONSE_BYTES = 1_000_000;
+
+async function readReply(response: Response): Promise<unknown> {
+  const declared = response.headers.get("content-length");
+  if (!response.body || (declared !== null &&
+      (!/^\d+$/.test(declared) || Number(declared) > MAX_RESPONSE_BYTES))) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new Error("BAD_RESPONSE");
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let remaining = MAX_RESPONSE_BYTES;
+  let raw = "";
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      remaining -= value.byteLength;
+      if (remaining < 0) throw new Error("BAD_RESPONSE");
+      raw += decoder.decode(value, { stream: true });
+    }
+    return JSON.parse(raw + decoder.decode());
+  } finally {
+    await reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
+}
+
 function safeToken(value: unknown): string {
   return typeof value === "string" && /^[a-z_]{1,32}$/.test(value) ? value : "missing";
 }
@@ -173,7 +201,7 @@ export async function completeOllama(
       } else {
         let body: unknown;
         try {
-          body = await res.json();
+          body = await readReply(res);
         } catch (err) {
           if (isAbort(err) || signal.aborted) {
             return fail("TIMEOUT", `AI provider timed out after ${timeoutMs} ms`, attempt);
@@ -183,7 +211,7 @@ export async function completeOllama(
         const parsed = body as {
           model?: unknown;
           error?: unknown;
-          message?: { role?: unknown; content?: unknown; tool_calls?: unknown };
+          message?: { role?: unknown; content?: unknown; tool_calls?: unknown; images?: unknown };
           done?: unknown;
           done_reason?: unknown;
         } | null;
@@ -200,6 +228,7 @@ export async function completeOllama(
         if (
           (parsed.model !== wireModel && parsed.model !== req.model) ||
           parsed.message?.role !== "assistant" || parsed.error != null ||
+          (parsed.message.images != null && !(Array.isArray(parsed.message.images) && parsed.message.images.length === 0)) ||
           (parsed.message.tool_calls != null &&
             !(Array.isArray(parsed.message.tool_calls) && parsed.message.tool_calls.length === 0)) ||
           text.length > 16_384 || text.includes("\u0000")

@@ -201,3 +201,15 @@ test("a disabled model route stays readable but never schedules work", async () 
   assert.equal(h.scheduled.length, 0);
   assert.equal(await h.store.countActive(OP.id), 0);
 });
+
+test("retries with the same operator and request key schedule a single consultation", async () => {
+  const h = harness();
+  const data = {task: "draft", requestId: "test-idempotency-key-1"};
+  const results = await Promise.all([handleCreate(h.deps, data),handleCreate(h.deps, data)]);
+  assert.deepEqual(results.map(r => r.status).sort(), [200,202]);
+  assert.equal(h.scheduled.length, 1);
+  assert.equal((body(results[0]).run as Body).id, (body(results[1]).run as Body).id);
+  assert.equal((await handleCreate(h.deps, {...data,task: "changed"})).status, 409);
+  assert.equal((await handleCreate(h.deps, {...data,requestId:"test-idempotency-key-2"})).status, 202);
+  assert.equal(h.scheduled.length, 2);
+});

@@ -158,3 +158,28 @@ test("an arbitrary endpoint cannot receive a hosted request", async () => {
   assert.equal(!result.ok && result.code, "BAD_ENDPOINT");
   assert.equal(h.calls.length, 0);
 });
+
+test("oversized responses fail before accepting a small answer", async () => {
+  let cancelled = false;
+  let reads = 0;
+  const stream = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      reads++;
+      controller.enqueue(new Uint8Array(65536));
+      if (reads === 24) controller.close();
+    },
+    cancel() { cancelled = true; },
+  });
+  for (const reply of [
+    () => new Response(stream),
+    () => json(200, { model: req.model, done: true, done_reason: "stop", message: { role: "assistant", content: "yes" }, extra: "x".repeat(1_000_000) }),
+    () => json(200, {}, { "content-length": "2000000" }),
+  ]) {
+    const h = harness([reply]);
+    const r = await completeOllama(req, h.deps);
+    assert.equal(!r.ok && r.code, "BAD_RESPONSE");
+    assert.equal(h.calls.length, 1);
+  }
+  assert.ok(cancelled);
+  assert.ok(reads < 24);
+});

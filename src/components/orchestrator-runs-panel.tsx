@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardBody, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -53,7 +53,8 @@ export function OrchestratorRunsPanel() {
   const [detail, setDetail] = useState<RunDetail | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [blocked, setBlocked] = useState<string | null>(null);
-  const [canStart, setCanStart] = useState(false);
+  const [canStart, setCanStart] = useState<boolean | null>(null);
+  const submission = useRef<{ task: string; id: string } | null>(null);
   const [pending, setPending] = useState(false);
   // Bumping `tick` asks for a fresh read; the effect below is the only reader.
   const [tick, setTick] = useState(0);
@@ -65,7 +66,7 @@ export function OrchestratorRunsPanel() {
       const list = await call(RUNS_URL);
       if (!active) return;
       if (!list.ok) {
-        setCanStart(false);
+        setCanStart(null);
         // Signed out or not an operator: say so once and stop asking.
         if (list.status === 401 || list.status === 403) setBlocked(list.message);
         else setNotice(list.message);
@@ -93,18 +94,22 @@ export function OrchestratorRunsPanel() {
 
   async function submit() {
     if (!canStart) return;
+    if (submission.current?.task !== task) submission.current = { task, id: crypto.randomUUID() };
     setPending(true);
     setNotice(null);
     const created = await call(RUNS_URL, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ task }),
+      body: JSON.stringify({ task, requestId: submission.current.id }),
     });
     setPending(false);
     if (!created.ok) {
+      setCanStart(null);
       setNotice(created.message);
+      reload();
       return;
     }
+    submission.current = null;
     setTask("");
     reload();
   }
@@ -139,7 +144,7 @@ export function OrchestratorRunsPanel() {
         ) : (
           <>
             <div className="space-y-2">
-              {!canStart && <p role="status" className="text-sm text-muted">
+              {canStart === false && <p role="status" className="text-sm text-muted">
                 Model requests are disabled. Existing runs remain available below.
               </p>}
               <label htmlFor="orchestrator-task" className="text-sm font-medium">
@@ -147,6 +152,7 @@ export function OrchestratorRunsPanel() {
               </label>
               <Textarea
                 id="orchestrator-task"
+                disabled={pending}
                 value={task}
                 onChange={(event) => setTask(event.target.value)}
                 placeholder="Describe what you want planned and reviewed"

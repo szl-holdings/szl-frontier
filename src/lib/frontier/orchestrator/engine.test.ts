@@ -388,3 +388,29 @@ test("cloud tags cannot disguise the same reviewer", async () => {
   const h = harness([], {reviewerModel:"kimi-k3.1-pro:cloud"});
   assert.deepEqual(await startRun(h.deps, input()), {ok:false, code:"SAME_MODEL"});
 });
+
+test("a claimant with an unknown outcome cannot close a different executor's run", async () => {
+  const h = harness([]);
+  const id = await started(h);
+  const original = h.store.claimRun;
+  h.store.claimRun = async (id, at) => {
+    await original(id, at);
+    throw new Error("lost reply");
+  };
+  await assert.rejects(executeRun(h.deps,id), /lost reply/);
+  assert.equal((await h.store.getRun(id))?.state, "PLANNING");
+  assert.equal(h.calls.length, 0);
+});
+
+test("retained code stays unapproved when the last reservation expires before review", async () => {
+  const h = harness([MIXED, ANSWER, PATCH]);
+  const id = await started(h);
+  const prior = (await h.store.getRun(id))!;
+  await h.store.updateRun(id,{lease:{...prior.lease,callsUsed:MAX_CALLS_PER_RUN-3}});
+  await executeRun(h.deps,id);
+  const run = (await h.store.getRun(id))!;
+  assert.equal(run.state,"FAILED");
+  assert.equal(run.failureCode,"LEASE_EXHAUSTED");
+  assert.equal(run.verdict,null);
+  assert.equal((await h.store.getSteps(id))[1].output,PATCH);
+});
