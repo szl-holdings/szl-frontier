@@ -134,9 +134,7 @@ export function createSqlStore(rawSql: () => Promise<SqlLike>): RunStore {
          (id, operator_id, operator_email, task, target, state, failure_code, verdict,
           review_reasons, lease, receipts, created_at, updated_at, slot)
        values ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10::jsonb,$11::jsonb,$12,$13,$14)
-       on conflict (operator_id, slot)
-         where state in ('QUEUED', 'PLANNING', 'WORKING', 'REVIEWING')
-         do nothing
+       on conflict do nothing
        returning id`,
       [
         run.id,
@@ -270,6 +268,24 @@ export function createSqlStore(rawSql: () => Promise<SqlLike>): RunStore {
         params,
       );
       if (rows.length === 0) throw new Error("STEP_NOT_FOUND");
+    },
+    async commitStep(runId, step, receipts, updatedAt) {
+      const sql = await getSql();
+      // Lock the parent before writing. A cancelled run cannot acquire a late
+      // output. Failure of either write rolls back the statement as a whole.
+      const rows = await sql.query(
+        `with owner as (
+           select id from orchestrator_runs where id=$1 and state='WORKING' for update
+         ), saved as (
+           update orchestrator_steps set state=$3, output=$4
+           where run_id in (select id from owner) and idx=$2 and state='PENDING'
+           returning run_id
+         )
+         update orchestrator_runs set receipts=$5::jsonb, updated_at=$6
+         where id in (select run_id from saved) returning id`,
+        [runId, step.index, step.state, step.output, JSON.stringify(receipts), updatedAt],
+      );
+      return rows.length === 1;
     },
     async getSteps(runId) {
       const sql = await getSql();

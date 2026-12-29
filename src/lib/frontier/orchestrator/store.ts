@@ -65,6 +65,7 @@ export interface RunStore {
   updateRunIfActive(id: string, patch: RunPatch): Promise<boolean>;
   putSteps(runId: string, steps: StepRecord[]): Promise<void>;
   updateStep(runId: string, index: number, patch: StepPatch): Promise<void>;
+  commitStep(runId: string, step: StepRecord, receipts: ChainLink[], updatedAt: string): Promise<boolean>;
   getSteps(runId: string): Promise<StepRecord[]>;
 }
 
@@ -133,6 +134,17 @@ export function createMemoryStore(): RunStore {
       const at = list?.findIndex((s) => s.index === index) ?? -1;
       if (!list || at < 0) throw new Error("STEP_NOT_FOUND");
       list[at] = { ...list[at], ...patch };
+    },
+    async commitStep(runId, step, receipts, updatedAt) {
+      const run = runs.get(runId);
+      if (!run || run.state !== "WORKING") return false;
+      const target = steps.get(runId)?.find(s => s.index === step.index);
+      if (!target || target.state !== "PENDING") return false;
+      const saved = copy(receipts);
+      target.output = step.output;
+      target.state = step.state;
+      runs.set(runId,{ ...run, receipts: saved, updatedAt });
+      return true;
     },
     async getSteps(runId) {
       return copy(steps.get(runId) ?? []);

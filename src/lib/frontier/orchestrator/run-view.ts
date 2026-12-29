@@ -3,6 +3,7 @@
 export const RUN_SCHEMA = "szl.frontier.orchestrator-run/v1";
 
 export type RunSummary = {
+  executed: false;
   id: string;
   task: string;
   target: string;
@@ -17,6 +18,7 @@ export type RunSummary = {
   deferredSteps?: number;
 };
 export type RunStep = {
+  executed: false;
   index: number;
   kind: "analysis" | "code";
   instruction: string;
@@ -44,6 +46,7 @@ const REFUSALS: Record<string, string> = {
   NOT_OPERATOR: "Your account is not on the operator list for the orchestrator.",
   CROSS_SITE_BLOCKED: "This request came from another site and was blocked.",
   MODEL_DISABLED: "Model requests are disabled. You can still read existing runs.",
+  REQUEST_CONFLICT: "This submission ID already belongs to another task.",
   RUN_LIMIT: "You already have two runs in progress. Wait for one to finish or cancel it.",
   TASK_EMPTY: "Enter a task first.",
   TASK_TOO_LONG: "The task is too long. Keep it under 4,000 characters.",
@@ -90,7 +93,7 @@ export function stateBadge(
 ): { label: string; tone: BadgeTone } {
   switch (state) {
     case "PROPOSED":
-      return { label: "Code proposed, awaiting execution", tone: "pending" };
+      return { label: "Reviewed proposal · unexecuted", tone: "pending" };
     case "COMPLETE":
       // The reviewer agreed, but code steps were only planned: never show that as done.
       return deferredSteps > 0
