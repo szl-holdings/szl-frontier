@@ -19,6 +19,7 @@ import { Route as HarborRouteImport } from './routes/harbor'
 import { Route as HealthzRouteImport } from './routes/healthz'
 import { Route as IngestRouteImport } from './routes/ingest'
 import { Route as IntelRouteImport } from './routes/intel'
+import { Route as LoginRouteImport } from './routes/login'
 import { Route as MemoryRouteImport } from './routes/memory'
 import { Route as MeshRouteImport } from './routes/mesh'
 import { Route as ModelsRouteImport } from './routes/models'
@@ -40,6 +41,7 @@ import { Route as ApiSourceRouteImport } from './routes/api/source'
 import { Route as ApiThreadAuditRouteImport } from './routes/api/thread-audit'
 import { Route as ApiTriadRouteImport } from './routes/api/triad'
 import { Route as ApiWorkstreamsRouteImport } from './routes/api/workstreams'
+import { Route as ApiAuthSplatRouteImport } from './routes/api/auth/$'
 import { Route as ApiOrchestratorRunsRouteImport } from './routes/api/orchestrator/runs'
 import { Route as ApiOrchestratorRunsRunIdRouteImport } from './routes/api/orchestrator/runs.$runId'
 
@@ -91,6 +93,11 @@ const IngestRoute = IngestRouteImport.update({
 const IntelRoute = IntelRouteImport.update({
   id: '/intel',
   path: '/intel',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const LoginRoute = LoginRouteImport.update({
+  id: '/login',
+  path: '/login',
   getParentRoute: () => rootRouteImport,
 } as any)
 const MemoryRoute = MemoryRouteImport.update({
@@ -198,6 +205,11 @@ const ApiWorkstreamsRoute = ApiWorkstreamsRouteImport.update({
   path: '/api/workstreams',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiAuthSplatRoute = ApiAuthSplatRouteImport.update({
+  id: '/api/auth/$',
+  path: '/api/auth/$',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiOrchestratorRunsRoute = ApiOrchestratorRunsRouteImport.update({
   id: '/api/orchestrator/runs',
   path: '/api/orchestrator/runs',
@@ -221,6 +233,7 @@ export interface FileRoutesByFullPath {
   '/healthz': typeof HealthzRoute
   '/ingest': typeof IngestRoute
   '/intel': typeof IntelRoute
+  '/login': typeof LoginRoute
   '/memory': typeof MemoryRoute
   '/mesh': typeof MeshRoute
   '/models': typeof ModelsRoute
@@ -242,6 +255,7 @@ export interface FileRoutesByFullPath {
   '/api/thread-audit': typeof ApiThreadAuditRoute
   '/api/triad': typeof ApiTriadRoute
   '/api/workstreams': typeof ApiWorkstreamsRoute
+  '/api/auth/$': typeof ApiAuthSplatRoute
   '/api/orchestrator/runs': typeof ApiOrchestratorRunsRouteWithChildren
   '/api/orchestrator/runs/$runId': typeof ApiOrchestratorRunsRunIdRoute
 }
@@ -256,6 +270,7 @@ export interface FileRoutesByTo {
   '/healthz': typeof HealthzRoute
   '/ingest': typeof IngestRoute
   '/intel': typeof IntelRoute
+  '/login': typeof LoginRoute
   '/memory': typeof MemoryRoute
   '/mesh': typeof MeshRoute
   '/models': typeof ModelsRoute
@@ -277,6 +292,7 @@ export interface FileRoutesByTo {
   '/api/thread-audit': typeof ApiThreadAuditRoute
   '/api/triad': typeof ApiTriadRoute
   '/api/workstreams': typeof ApiWorkstreamsRoute
+  '/api/auth/$': typeof ApiAuthSplatRoute
   '/api/orchestrator/runs': typeof ApiOrchestratorRunsRouteWithChildren
   '/api/orchestrator/runs/$runId': typeof ApiOrchestratorRunsRunIdRoute
 }
@@ -292,6 +308,7 @@ export interface FileRoutesById {
   '/healthz': typeof HealthzRoute
   '/ingest': typeof IngestRoute
   '/intel': typeof IntelRoute
+  '/login': typeof LoginRoute
   '/memory': typeof MemoryRoute
   '/mesh': typeof MeshRoute
   '/models': typeof ModelsRoute
@@ -313,6 +330,7 @@ export interface FileRoutesById {
   '/api/thread-audit': typeof ApiThreadAuditRoute
   '/api/triad': typeof ApiTriadRoute
   '/api/workstreams': typeof ApiWorkstreamsRoute
+  '/api/auth/$': typeof ApiAuthSplatRoute
   '/api/orchestrator/runs': typeof ApiOrchestratorRunsRouteWithChildren
   '/api/orchestrator/runs/$runId': typeof ApiOrchestratorRunsRunIdRoute
 }
@@ -329,6 +347,7 @@ export interface FileRouteTypes {
     | '/healthz'
     | '/ingest'
     | '/intel'
+    | '/login'
     | '/memory'
     | '/mesh'
     | '/models'
@@ -350,6 +369,7 @@ export interface FileRouteTypes {
     | '/api/thread-audit'
     | '/api/triad'
     | '/api/workstreams'
+    | '/api/auth/$'
     | '/api/orchestrator/runs'
     | '/api/orchestrator/runs/$runId'
   fileRoutesByTo: FileRoutesByTo
@@ -364,6 +384,7 @@ export interface FileRouteTypes {
     | '/healthz'
     | '/ingest'
     | '/intel'
+    | '/login'
     | '/memory'
     | '/mesh'
     | '/models'
@@ -385,6 +406,7 @@ export interface FileRouteTypes {
     | '/api/thread-audit'
     | '/api/triad'
     | '/api/workstreams'
+    | '/api/auth/$'
     | '/api/orchestrator/runs'
     | '/api/orchestrator/runs/$runId'
   id:
@@ -399,6 +421,7 @@ export interface FileRouteTypes {
     | '/healthz'
     | '/ingest'
     | '/intel'
+    | '/login'
     | '/memory'
     | '/mesh'
     | '/models'
@@ -420,6 +443,7 @@ export interface FileRouteTypes {
     | '/api/thread-audit'
     | '/api/triad'
     | '/api/workstreams'
+    | '/api/auth/$'
     | '/api/orchestrator/runs'
     | '/api/orchestrator/runs/$runId'
   fileRoutesById: FileRoutesById
@@ -435,6 +459,7 @@ export interface RootRouteChildren {
   HealthzRoute: typeof HealthzRoute
   IngestRoute: typeof IngestRoute
   IntelRoute: typeof IntelRoute
+  LoginRoute: typeof LoginRoute
   MemoryRoute: typeof MemoryRoute
   MeshRoute: typeof MeshRoute
   ModelsRoute: typeof ModelsRoute
@@ -456,6 +481,7 @@ export interface RootRouteChildren {
   ApiThreadAuditRoute: typeof ApiThreadAuditRoute
   ApiTriadRoute: typeof ApiTriadRoute
   ApiWorkstreamsRoute: typeof ApiWorkstreamsRoute
+  ApiAuthSplatRoute: typeof ApiAuthSplatRoute
   ApiOrchestratorRunsRoute: typeof ApiOrchestratorRunsRouteWithChildren
 }
 
@@ -529,6 +555,13 @@ declare module '@tanstack/react-router' {
       path: '/intel'
       fullPath: '/intel'
       preLoaderRoute: typeof IntelRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/login': {
+      id: '/login'
+      path: '/login'
+      fullPath: '/login'
+      preLoaderRoute: typeof LoginRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/memory': {
@@ -678,6 +711,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiWorkstreamsRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/auth/$': {
+      id: '/api/auth/$'
+      path: '/api/auth/$'
+      fullPath: '/api/auth/$'
+      preLoaderRoute: typeof ApiAuthSplatRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/orchestrator/runs': {
       id: '/api/orchestrator/runs'
       path: '/api/orchestrator/runs'
@@ -717,6 +757,7 @@ const rootRouteChildren: RootRouteChildren = {
   HealthzRoute: HealthzRoute,
   IngestRoute: IngestRoute,
   IntelRoute: IntelRoute,
+  LoginRoute: LoginRoute,
   MemoryRoute: MemoryRoute,
   MeshRoute: MeshRoute,
   ModelsRoute: ModelsRoute,
@@ -738,6 +779,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiThreadAuditRoute: ApiThreadAuditRoute,
   ApiTriadRoute: ApiTriadRoute,
   ApiWorkstreamsRoute: ApiWorkstreamsRoute,
+  ApiAuthSplatRoute: ApiAuthSplatRoute,
   ApiOrchestratorRunsRoute: ApiOrchestratorRunsRouteWithChildren,
 }
 export const routeTree = rootRouteImport

@@ -58,7 +58,7 @@ export function OrchestratorRunsPanel() {
   const [openId, setOpenId] = useState<string | null>(null);
   const [detail, setDetail] = useState<RunDetail | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [blocked, setBlocked] = useState<string | null>(null);
+  const [blocked, setBlocked] = useState<{ message: string; signedOut: boolean } | null>(null);
   const [canStart, setCanStart] = useState<boolean | null>(null);
   const scope = useRef<string | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
@@ -69,10 +69,10 @@ export function OrchestratorRunsPanel() {
   const reload = () => setTick((n) => n + 1);
 
   const [readError, setReadError] = useState<string | null>(null);
-  function revoke(message: string) {
+  function revoke(message: string, status?: number) {
     scope.current = null;
     setDetailError(null);
-    setBlocked(message);
+    setBlocked({ message, signedOut: status === 401 });
     setCanStart(null);
     setTask("");
     submission.current = null;
@@ -99,7 +99,7 @@ export function OrchestratorRunsPanel() {
     function unavailable(message: string, status: number, onlyDetail = false) {
       setDetail(null);
       if (status === 401 || status === 403) {
-        revoke(message);
+        revoke(message, status);
         return;
       }
       if (onlyDetail) setDetailError(message);
@@ -183,7 +183,7 @@ export function OrchestratorRunsPanel() {
       body: JSON.stringify({ task, scope: scope.current, requestId: submission.current.id }),
     });
     setPending(false);
-    if (!created.ok && (created.status === 401 || created.status === 403)) return revoke(created.message);
+    if (!created.ok && (created.status === 401 || created.status === 403)) return revoke(created.message, created.status);
     if (!created.ok || !created.data.run) {
       setCanStart(null);
       setNotice(created.ok ? "Run not confirmed. Retry with the same task." : created.message);
@@ -197,7 +197,7 @@ export function OrchestratorRunsPanel() {
 
   async function cancel(id: string) {
     const cancelled = await call(`${RUNS_URL}/${encodeURIComponent(id)}`, { method: "DELETE" });
-    if (!cancelled.ok && (cancelled.status === 401 || cancelled.status === 403)) return revoke(cancelled.message);
+    if (!cancelled.ok && (cancelled.status === 401 || cancelled.status === 403)) return revoke(cancelled.message, cancelled.status);
     if (!cancelled.ok) setNotice(cancelled.message);
     reload();
   }
@@ -224,9 +224,12 @@ export function OrchestratorRunsPanel() {
           Refresh runs
         </Button>
         {blocked ? (
-          <p role="status" className="text-sm text-muted">
-            {blocked}
-          </p>
+          <div className="space-y-3">
+            <p role="status" className="text-sm text-muted">{blocked.message}</p>
+            {blocked.signedOut && (
+              <Button size="sm" asChild><a href="/login">Operator sign-in</a></Button>
+            )}
+          </div>
         ) : (
           <>
             <div className="space-y-2">

@@ -12,6 +12,27 @@ export async function exerciseRuns({ page, origin, check, out }) {
   const anonymous = await page.request.get(origin + prefix, { maxRedirects: 0 });
   assert.equal(anonymous.status(), 401);
   assert.equal(anonymous.headers()["x-szl-production-authorization"], "false");
+  // Use the real, unconfigured preview first. Then exercise provider rendering
+  // with a synthetic readiness reply, without starting a sign-in or a session.
+  const entry = origin + "/api/auth/operator-entry";
+  const status = await page.request.get(entry, { maxRedirects: 0 });
+  assert.equal(status.status(), 200);
+  assert.equal(status.headers()["cache-control"], "no-store");
+  assert.deepEqual(await status.json(), { available: false, authority: "NONE", productionAuthorization: false });
+  await page.goto(origin + "/mesh", { waitUntil: "domcontentloaded" });
+  await page.getByRole("link", { name: "Operator sign-in", exact: true }).click();
+  await page.getByText("Operator sign-in is unavailable on this deployment.").waitFor();
+  assert.equal(await page.getByRole("button", { name: /Continue with/ }).count(), 0);
+  await page.route(entry, route => route.fulfill({
+    status: 200, json: { available: true, productionAuthorization: false, authority: "NONE" },
+  }));
+  await page.getByRole("button", { name: "Check again", exact: true }).click();
+  for (const name of ["Continue with Google", "Continue with X"]) {
+    await page.getByRole("button", { name, exact: true }).waitFor();
+  }
+  await page.unroute(entry);
+  check("operator sign-in stays unavailable until the server confirms setup", true);
+
   const user = { id: "ci-user", email: "operator@example.invalid" };
   const env = { OLLAMA_BASE_URL: "http://127.0.0.1:11434", SZL_ORCHESTRATOR_ALLOW_CLOUD: "1" };
   const proposal = "Propose a range check and test both endpoints.";
@@ -118,6 +139,7 @@ export async function exerciseRuns({ page, origin, check, out }) {
   detailStatus = 403;
   await byButton("Refresh runs").click();
   await page.getByText(/Your account is not on the operator list/).waitFor();
+  assert.equal(await page.getByRole("link", { name: "Operator sign-in", exact: true }).count(), 0);
   check("operator access loss clears saved runs", !await task.count() && !await output.count() && !await verified.count());
   detailStatus = 200;
   await byButton("Refresh runs").click();
