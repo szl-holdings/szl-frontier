@@ -1,5 +1,6 @@
 /** Reconciled owner identity. Not a live Git observation by itself. */
 
+import { buildRevision } from "./quartet.ts";
 import { dbStatusPayload } from "./db-status.ts";
 
 export type HeadClass = "MODELED" | "REACHABLE" | "UNAVAILABLE";
@@ -108,7 +109,7 @@ export const SOURCE = {
 } as const;
 
 export function classifySha(value: unknown): value is string {
-  return typeof value === "string" && SHA1.test(value);
+  return typeof value === "string" && SHA1.test(value) && value !== "0".repeat(40);
 }
 
 /** Shared strict wire checks for the two independently fetched source documents. */
@@ -271,10 +272,24 @@ function isoTime(value: unknown): value is string {
     new Date(value).toISOString() === value;
 }
 
+/** A release is bound at build time. The frozen inspection predates this
+ * release and cannot establish its parity. A conflict needs only two valid
+ * observations. Agreement requires the third to be present and fresh. */
+export function activeReleaseParity(
+  build: string | null, manifest: string | null, github: string | null,
+): HeadMatch {
+  const known = [build, manifest, github].filter(classifySha);
+  if (new Set(known).size > 1) return "DRIFT";
+  return known.length === 3 ? "MATCH" : "UNAVAILABLE";
+}
+
 export function sourcePayload(opts?: {
+  buildPin?: string | null;
   deploymentSourceRevision?: string | null;
   githubHead?: HeadObservation | null;
 }, now = Date.now()) {
+  const compiled = opts?.buildPin === undefined ? buildRevision() : opts.buildPin;
+  const buildPin = classifySha(compiled) ? compiled : null;
   const deployRaw = opts?.deploymentSourceRevision ?? null;
   const deploymentSourceRevision = classifySha(deployRaw) ? deployRaw : null;
   const deploymentSourceRevisionClass: HeadClass = deploymentSourceRevision
@@ -303,18 +318,20 @@ export function sourcePayload(opts?: {
     deploymentSourceBound: deploymentSourceRevision !== null,
     reconciledPinMatch,
     headMatch,
+    buildPin,
+    releasePinMatch: activeReleaseParity(buildPin, deploymentSourceRevision, liveGitHubHead),
     softwareState: SOURCE.softwareState,
     semanticReviewComplete: false,
     sourceContentFilesRead: 0,
     fileAuditComplete: false,
     runtimeVerified: false,
     checkedAt: new Date(now).toISOString(),
-    note: "headMatch compares the deployment with GitHub main at the observation time. reconciledPinMatch compares it with the historical inspection pin. Neither authorizes promotion.",
+    note: "releasePinMatch compares the compiled build, deployment manifest and fresh GitHub main. headMatch compares manifest and main. reconciledPinMatch is historical only. None authorizes promotion.",
   };
 }
 
 /** Recompute all labels before showing a server observation. Never trust a standalone MATCH. */
-export function checkedSourceSnapshot(value: unknown) {
+export function checkedSourceSnapshot(value: unknown, clientPin = buildRevision()) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const doc = value as Record<string, unknown>;
   if (!isoTime(doc.checkedAt)) return null;
@@ -322,6 +339,7 @@ export function checkedSourceSnapshot(value: unknown) {
     ? { sha: doc.liveGitHubHead, observedAt: doc.liveGitHubHeadObservedAt }
     : null;
   const expected = sourcePayload({
+    buildPin: clientPin,
     deploymentSourceRevision: classifySha(doc.deploymentSourceRevision) ? doc.deploymentSourceRevision : null,
     githubHead,
   }, Date.parse(doc.checkedAt));
