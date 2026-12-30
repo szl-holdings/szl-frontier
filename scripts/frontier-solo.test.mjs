@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtemp, stat, appendFile } from "node:fs/promises";
+import { mkdtemp, stat, appendFile, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { inspectSolo, runSolo, soloCommand } from "./frontier-solo.mjs";
@@ -54,6 +54,7 @@ for (const [verdict, state] of [["AGREE", "PROPOSED"], ["DISAGREE", "DISPUTED"],
     const anchor = record.run.receipts.at(-1).digestSha256;
     const view = await inspectSolo(JSON.parse(JSON.stringify(record)), anchor);
     assert.deepEqual([view.state, view.evidence, view.verdict, view.anchor], [state, "MATCHED", verdict, anchor]);
+    assert.equal(view.catalog, "ALL_STAGES");
     assert.equal(view.usage.length, 3);
     assert.equal(view.totalTokens, 36);
     assert.equal(view.steps.length, 1);
@@ -79,7 +80,12 @@ test("no transport retry and no second step", async () => {
     message: { role: "assistant", content: JSON.stringify({ steps: [...plan.steps, ...plan.steps] }) },
   })]) {
     let calls = 0;
-    const record = await runSolo(task, { allowCloud: true, fetchImpl: async () => { calls++; return response; } });
+    const inventory = fixture().fetchImpl;
+    const record = await runSolo(task, { allowCloud: true, fetchImpl: async url => {
+      if (url.endsWith("/api/tags")) return inventory(url);
+      calls++;
+      return response;
+    } });
     assert.equal(calls, 1);
     assert.equal(record.run.state, "FAILED");
     assert.equal(record.run.lease.callsUsed, 1);
@@ -110,4 +116,85 @@ test("reserve output once, then check the saved bytes and receipts without any n
   await appendFile(path, " ");
   await assert.rejects(verify(), /FILE_MISMATCH/);
   assert.equal(requests, 0);
+});
+
+test("both entry points reject ambiguous, oversized or failed inventories before generation", async () => {
+  const { fetchImpl } = fixture();
+  const { models } = await (await fetchImpl("http://127.0.0.1:11434/api/tags")).json();
+  const bad = [
+    { error: null, models }, { models: null }, { models: [...models, null] },
+    { models: [...models, { name: "other", error: false }] },
+    { models: [{ ...models[0], model: models[1].name }, models[1]] },
+    { models: [...models, models[1]] }, { models: [...models, { name: " invalid" }] },
+    { models: [models[0], { ...models[1], remote_host: "https://example.invalid" }] },
+    { models: [{ ...models[0], remote_model: "other" }, models[1]] },
+    { models, padding: "x".repeat(1024 * 1024) },
+  ];
+  const dir = await mkdtemp(join(tmpdir(), "frontier-solo-"));
+  for (const value of bad) {
+    let generations = 0;
+    const invalid = async (url, init) => {
+      if (!url.endsWith("/api/tags")) generations++;
+      assert.equal(init.redirect, "error");
+      assert.ok(init.signal instanceof AbortSignal);
+      return Response.json(value);
+    };
+    const path = join(dir, "unused");
+    await assert.rejects(runSolo(task, { allowCloud: true, fetchImpl: invalid }), /INVALID_TAGS|MODEL_TAG_DRIFT|INPUT_TOO_LARGE/);
+    await assert.rejects(soloCommand(["run", path, "--allow-cloud"], [Buffer.from(task)], invalid),
+      /INVALID_TAGS|MODEL_TAG_DRIFT|INPUT_TOO_LARGE/);
+    assert.equal(generations, 0);
+    await assert.rejects(stat(path), { code: "ENOENT" });
+  }
+});
+
+for (const at of [1, 2, 3]) {
+  test("failed catalog after call " + at + " preserves partial evidence and stops", async () => {
+    const path = join(await mkdtemp(join(tmpdir(), "frontier-solo-")), "run.json");
+    const { fetchImpl, calls } = fixture();
+    let reads = 0;
+    const result = await soloCommand(["run", path, "--allow-cloud"], [Buffer.from(task)], async (url, init) => {
+      if (!url.endsWith("/api/tags")) return fetchImpl(url, init);
+      const data = await (await fetchImpl(url, init)).json();
+      if (reads++ === at) {
+        if (at === 1) return new Response(null, { status: 503 });
+        if (at === 2) throw new Error("private transport diagnostic");
+        data.models[1].digest = "a".repeat(64);
+      }
+      return Response.json(data);
+    });
+    assert.equal(result.failureCode, "CATALOG_UNVERIFIED");
+    assert.equal(result.state, "FAILED");
+    assert.equal(result.evidence, "INCOMPLETE");
+    assert.equal(result.productionAuthorization, false);
+    assert.deepEqual([calls.length, result.calls, reads], [at, at, at + 1]);
+    const text = await readFile(path, "utf8");
+    assert.ok(!text.includes("private transport diagnostic"));
+    const record = JSON.parse(text);
+    assert.equal(record.checkpoints.length, at - 1);
+    assert.equal(record.run.lease.callsUsed, at);
+    await assert.rejects(inspectSolo(record, result.anchor));
+  });
+}
+
+test("offline inspection checks all four pin sets and distinguishes historical files", async () => {
+  const record = await runSolo(task, { allowCloud: true, fetchImpl: fixture().fetchImpl });
+  const anchor = record.run.receipts.at(-1).digestSha256;
+  assert.equal(record.schema, "szl.frontier.solo/v2");
+  assert.deepEqual([record.tags, ...record.checkpoints], [tags, tags, tags, tags]);
+  for (const alter of [
+    r => delete r.tags, r => r.tags.extra = "x", r => r.checkpoints.pop(),
+    r => r.checkpoints.push(tags), r => delete r.checkpoints[1],
+    r => r.schema = "szl.frontier.solo/v1",
+    ...[0, 1, 2].map(i => r => r.checkpoints[i]["kimi-k3.1-pro"] = "0".repeat(64)),
+  ]) {
+    const copy = structuredClone(record);
+    alter(copy);
+    await assert.rejects(inspectSolo(copy, anchor), /UNVERIFIED_CATALOG/);
+  }
+  record.schema = "szl.frontier.solo/v1";
+  delete record.checkpoints;
+  assert.equal((await inspectSolo(record, anchor)).catalog, "PREFLIGHT_ONLY");
+  delete record.tags;
+  await assert.rejects(inspectSolo(record, anchor), /UNVERIFIED_CATALOG/);
 });

@@ -8,7 +8,9 @@ Use a trusted checkout on the remote host, Node 22.18 or newer, and a private di
 node scripts/frontier-solo.mjs check
 ```
 
-A mismatch stops the request. Check the remote model name, host and tag digest before updating the two pins and their fixture. These identify the daemon's routing metadata. They do not identify physical inference hardware or attest provider weights.
+The runner reads the local catalog before the first call and again after each successful response, including the review. Both the CLI and the exported runner enforce the same checks. A conflicting name, duplicate tag, invalid response, or catalog larger than 1 MiB stops the run. Each read has a four-second limit within the shared 45-second request deadline. If a check fails after generation, the CLI saves an incomplete record with `CATALOG_UNVERIFIED`, counts the attempt and withholds the affected output from the next stage. There is no automatic retry.
+
+Check the remote model name, host and tag digest before updating the two pins and their fixture. These identify the daemon's routing metadata. They do not identify physical inference hardware or attest provider weights.
 
 ## Request a proposal
 
@@ -25,7 +27,7 @@ Save the printed `anchor` and `fileSha256` independently. The private file inclu
 
 ## Reopen without generation
 
-Use the saved values in the order shown. The command reads only the file and the checkout. It verifies the full file hash, terminal receipt digest, chain and transcript before displaying text. The review and proposal remain untrusted text. Never pipe the result into a shell.
+Use the saved values in the order shown. The command reads only the file and the checkout. It verifies the full file hash, terminal receipt digest, chain and transcript before displaying text. A verified v2 file reports `ALL_STAGES` for the catalog and checks both pinned digests in all four snapshots. Original v1 files with matching pins report `PREFLIGHT_ONLY`. The independent file hash covers catalog snapshots outside the receipt chain. These samples cannot rule out changes between reads. The review and proposal remain untrusted text. Never pipe the result into a shell.
 
 ```sh
 node scripts/frontier-solo.mjs verify "$HOME/frontier-review-001.json" "$ANCHOR" "$FILE_SHA256"

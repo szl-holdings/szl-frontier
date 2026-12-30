@@ -17,7 +17,8 @@ import { isPersistableText } from "../src/lib/persistable-text.ts";
 
 const BASE = "http://127.0.0.1:11434";
 const TARGET = "szl-holdings/szl-frontier";
-const SCHEMA = "szl.frontier.solo/v1";
+const LEGACY = "szl.frontier.solo/v1";
+const SCHEMA = "szl.frontier.solo/v2";
 const HOLD = { authority: "NONE", productionAuthorization: false, executed: false };
 const MODELS = [DEFAULT_PLANNER_MODEL, DEFAULT_REVIEWER_MODEL];
 const PINS = Object.freeze({
@@ -29,18 +30,36 @@ function requireCheck(ok, code) {
   if (!ok) throw new Error(code);
 }
 
-export async function checkModels(fetchImpl = fetch) {
-  const response = await fetchImpl(BASE + "/api/tags", {
-    redirect: "error", signal: AbortSignal.timeout(4000),
-  });
-  requireCheck(response.status === 200, "TAGS_UNAVAILABLE");
-  const { models } = await response.json();
-  for (const name of MODELS) {
-    const matches = models.filter(m => m.name === name + ":cloud");
-    requireCheck(digest(PINS[name]) && matches.length === 1 && matches[0].remote_host === "https://ollama.com" &&
-      matches[0].remote_model === name && matches[0].digest === PINS[name], "MODEL_TAG_DRIFT");
+function pinned(snapshot) {
+  return snapshot != null && typeof snapshot === "object" && !Array.isArray(snapshot) &&
+    Object.keys(snapshot).length === MODELS.length && MODELS.every(name =>
+      digest(PINS[name]) && Object.hasOwn(snapshot, name) && snapshot[name] === PINS[name]);
+}
+
+export async function checkModels(fetchImpl = fetch, deadline) {
+  const timeout = AbortSignal.timeout(4000);
+  const signal = deadline ? AbortSignal.any([deadline, timeout]) : timeout;
+  signal.throwIfAborted();
+  const response = await fetchImpl(BASE + "/api/tags", { redirect: "error", signal });
+  requireCheck(response.status === 200 && response.body, "TAGS_UNAVAILABLE");
+  const data = JSON.parse(await readLimited(response.body, 1024 * 1024));
+  signal.throwIfAborted();
+  requireCheck(Array.isArray(data?.models) && !Object.hasOwn(data, "error"), "INVALID_TAGS");
+  const names = new Set();
+  for (const row of data.models) {
+    requireCheck(typeof row?.name === "string" && row.name.trim() === row.name && row.name &&
+      !names.has(row.name) && !Object.hasOwn(row, "error") &&
+      (!Object.hasOwn(row, "model") || row.model === row.name), "INVALID_TAGS");
+    names.add(row.name);
   }
-  return { ...PINS };
+  const snapshot = {};
+  for (const name of MODELS) {
+    const row = data.models.find(m => m.name === name + ":cloud");
+    requireCheck(row?.remote_host === "https://ollama.com" && row.remote_model === name, "MODEL_TAG_DRIFT");
+    snapshot[name] = row.digest;
+  }
+  requireCheck(pinned(snapshot), "MODEL_TAG_DRIFT");
+  return snapshot;
 }
 
 function validateTask(task) {
@@ -52,8 +71,15 @@ function validateTask(task) {
 export async function runSolo(task, { allowCloud, fetchImpl = fetch } = {}) {
   requireCheck(allowCloud === true, "CLOUD_DISABLED");
   validateTask(task);
-  const env = { OLLAMA_BASE_URL: BASE, SZL_ORCHESTRATOR_ALLOW_CLOUD: "1" };
   const deadline = AbortSignal.timeout(45000);
+  const tags = await checkModels(fetchImpl, deadline);
+  return runChecked(task, fetchImpl, deadline, tags);
+}
+
+// Private so neither entry point can accept a caller-supplied preflight.
+async function runChecked(task, fetchImpl, deadline, tags) {
+  const checkpoints = [];
+  const env = { OLLAMA_BASE_URL: BASE, SZL_ORCHESTRATOR_ALLOW_CLOUD: "1" };
   const store = createMemoryStore();
   let attempts = 0;
   const order = [MODELS[0], MODELS[0], MODELS[1]];
@@ -75,6 +101,16 @@ export async function runSolo(task, { allowCloud, fetchImpl = fetch } = {}) {
         sleep: async () => { stopCode = "RETRY_DISABLED"; throw new Error(stopCode); },
         fetch: (url, init) => fetchImpl(url, { ...init, signal: AbortSignal.any([init.signal, deadline]) }),
       });
+      // A response can consume the lease even if the catalog can no longer
+      // corroborate its route. Discard that output and close the run.
+      if (result.ok) {
+        try {
+          checkpoints.push(await checkModels(fetchImpl, deadline));
+        } catch {
+          stopCode = "CATALOG_UNVERIFIED";
+          return { ok: false, code: stopCode, attempts, error: "Model identity unavailable" };
+        }
+      }
       if (stage === 0 && result.ok) {
         const plan = parsePlan(result.text);
         if (plan.ok && plan.steps.length !== 1) {
@@ -90,15 +126,20 @@ export async function runSolo(task, { allowCloud, fetchImpl = fetch } = {}) {
   requireCheck(started.ok, "RUN_REFUSED");
   const id = started.run.id;
   await executeRun(engine, id);
-  return { schema: SCHEMA, ...HOLD, stopCode, run: await store.getRun(id), steps: await store.getSteps(id) };
+  return { schema: SCHEMA, ...HOLD, tags, checkpoints, stopCode, run: await store.getRun(id), steps: await store.getSteps(id) };
 }
 
 export async function inspectSolo(record, expectedAnchor) {
   const { run, steps } = record;
-  requireCheck(record.schema === SCHEMA && record.authority === "NONE" &&
+  requireCheck((record.schema === SCHEMA || record.schema === LEGACY) && record.authority === "NONE" &&
     record.productionAuthorization === false && record.executed === false &&
     run.target === TARGET && run.lease.productionAuthorization === false &&
     run.lease.callsUsed === 3 && run.receipts.length === 4 && steps.length === 1, "INVALID_RECORD");
+  const legacy = record.schema === LEGACY;
+  requireCheck(pinned(record.tags) && (legacy
+    ? !Object.hasOwn(record, "checkpoints")
+    : Array.isArray(record.checkpoints) && record.checkpoints.length === 3 &&
+      [0, 1, 2].every(index => pinned(record.checkpoints[index]))), "UNVERIFIED_CATALOG");
   const anchor = run.receipts.at(-1).digestSha256;
   requireCheck(digest(expectedAnchor) && anchor === expectedAnchor, "ANCHOR_MISMATCH");
   const chain = await verifyChain(run.receipts);
@@ -107,7 +148,7 @@ export async function inspectSolo(record, expectedAnchor) {
   const usage = stageUsage({ ...run, steps, chain, evidence, latestReceipt: anchor, callsUsed: run.lease.callsUsed });
   requireCheck(usage && run.receipts.slice(0, 3).every(r =>
     r.payload.body.completion.transport === "loopback"), "INVALID_USAGE");
-  return { ...HOLD, anchor, evidence, state: run.state, verdict: run.verdict,
+  return { ...HOLD, anchor, evidence, catalog: legacy ? "PREFLIGHT_ONLY" : "ALL_STAGES", state: run.state, verdict: run.verdict,
     reasons: run.reviewReasons, task: run.task, usage, totalTokens: totalTokens(usage),
     steps: steps.map(({ kind, instruction, output }) => ({ kind, instruction, output, executed: false })) };
 }
@@ -136,7 +177,8 @@ export async function soloCommand(args, input, fetchImpl = fetch) {
   requireCheck(action === "run" && args.length === 3 && option === "--allow-cloud", "BAD_ARGUMENTS");
   const task = (await readLimited(input, 4 * MAX_TASK_CHARS)).replace(/^\uFEFF/, "");
   validateTask(task);
-  const tags = await checkModels(fetchImpl);
+  const deadline = AbortSignal.timeout(45000);
+  const tags = await checkModels(fetchImpl, deadline);
   // Reserve a new, private file before the first billed attempt. A crash can
   // leave an empty reservation. A repeated invocation cannot overwrite it.
   // Request synchronous writes when opening the file. Node's permission
@@ -144,15 +186,15 @@ export async function soloCommand(args, input, fetchImpl = fetch) {
   const { O_WRONLY, O_CREAT, O_EXCL, O_SYNC } = constants;
   const file = await open(path, O_WRONLY | O_CREAT | O_EXCL | O_SYNC, 0o600);
   try {
-    const record = await runSolo(task, { allowCloud: true, fetchImpl });
-    const text = JSON.stringify({ ...record, tags }) + "\n";
+    const record = await runChecked(task, fetchImpl, deadline, tags);
+    const text = JSON.stringify(record) + "\n";
     await file.writeFile(text);
     const { run } = record;
     const anchor = run.receipts.at(-1)?.digestSha256;
     const summary = { ...HOLD, state: run.state, calls: run.lease.callsUsed, anchor, fileSha256: await sha256Hex(text) };
     if (run.state === "FAILED") return { ...summary, failureCode: record.stopCode ?? run.failureCode, evidence: "INCOMPLETE" };
     const view = await inspectSolo(record, anchor);
-    return { ...summary, evidence: view.evidence, verdict: view.verdict, totalTokens: view.totalTokens };
+    return { ...summary, catalog: view.catalog, evidence: view.evidence, verdict: view.verdict, totalTokens: view.totalTokens };
   } finally { await file.close(); }
 }
 
