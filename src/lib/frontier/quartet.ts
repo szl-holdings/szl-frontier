@@ -4,7 +4,7 @@ export const FRESH_MS = 120_000;
 declare const __QUARTET_REVISION__: string | null;
 
 export function buildRevision(): string | null {
-  return __QUARTET_REVISION__;
+  return typeof __QUARTET_REVISION__ === "undefined" ? null : __QUARTET_REVISION__;
 }
 
 export interface QuartetGraph {

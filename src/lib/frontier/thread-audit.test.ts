@@ -4,6 +4,7 @@ import { gzipSync } from "node:zlib";
 import test from "node:test";
 import { createHeadReader, MAIN_REF_URL } from "./github-head.server.ts";
 import {
+  activeReleaseParity,
   checkedSourceSnapshot,
   deploymentSourceRequestUrl,
   fetchDeploymentSourceRevision,
@@ -452,4 +453,41 @@ test("Space container reads its pinned listener and rejects source drift without
   const preview = "https://frontier.invalid/deployment.json";
   assert.equal(await read(preview, preview), head);
   assert.deepEqual(calls, [local, local, local, local, preview]);
+});
+
+test("release parity requires three valid equal pins and preserves known conflicts", () => {
+  const sha = "a".repeat(40), other = "b".repeat(40);
+  for (let mask = 0; mask < 8; mask++) {
+    const pins = [1, 2, 4].map(bit => mask & bit ? sha : null);
+    assert.equal(activeReleaseParity(pins[0], pins[1], pins[2]), mask === 7 ? "MATCH" : "UNAVAILABLE");
+  }
+  for (const invalid of [sha.toUpperCase(), "0".repeat(40), "z".repeat(40), sha.slice(1), sha + " "]) {
+    assert.equal(activeReleaseParity(invalid, sha, sha), "UNAVAILABLE");
+    assert.equal(activeReleaseParity(sha, other, invalid), "DRIFT");
+  }
+  for (const third of [null, sha, other]) {
+    assert.equal(activeReleaseParity(sha, other, third), "DRIFT");
+    assert.equal(activeReleaseParity(sha, third, other), "DRIFT");
+    assert.equal(activeReleaseParity(third, sha, other), "DRIFT");
+  }
+});
+
+test("a stale page, changed pin or expired main cannot present release parity", () => {
+  const now = Date.parse("2026-12-01T00:00:00Z"), sha = "a".repeat(40), other = "b".repeat(40);
+  const payload = (buildPin: string, age: number) => sourcePayload({
+    buildPin, deploymentSourceRevision: sha, githubHead: { sha, observedAt: new Date(now - age).toISOString() },
+  }, now);
+  const good = payload(sha, 0);
+  assert.equal(good.releasePinMatch, "MATCH");
+  assert.equal(good.reconciledPinMatch, "DRIFT");
+  assert.equal(good.productionAuthorization, false);
+  assert.deepEqual(checkedSourceSnapshot(good, sha), good);
+  assert.equal(checkedSourceSnapshot(good, other), null);
+  assert.equal(checkedSourceSnapshot(good, null), null);
+  const stale = payload(other, 0);
+  assert.equal(stale.headMatch, "MATCH");
+  assert.equal(stale.releasePinMatch, "DRIFT");
+  assert.equal(checkedSourceSnapshot({ ...stale, releasePinMatch: "MATCH" }, other), null);
+  assert.equal(payload(sha, 90_000).releasePinMatch, "UNAVAILABLE");
+  assert.equal(payload(other, 90_000).releasePinMatch, "DRIFT");
 });

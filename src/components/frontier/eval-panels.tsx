@@ -269,6 +269,8 @@ export function ThreadAuditPanel() {
             <p className="text-sm text-muted" role="status">
               {busy ? "Checking source revisions…" : observation?.expired ? "Comparison expired. Refresh source." :
                 !source ? "Source check failed. Try again." :
+                source.releasePinMatch === "MATCH" ? "Build, deployment and GitHub main match." :
+                source.releasePinMatch === "DRIFT" && source.headMatch !== "DRIFT" ? "The compiled build differs from the observed source." :
                 source.headMatch === "MATCH" ? "Deployment matches GitHub main." :
                 source.headMatch === "DRIFT" ? "Deployment differs from GitHub main." :
                 "Both revisions are needed to compare."}
@@ -283,13 +285,14 @@ export function ThreadAuditPanel() {
             h={source?.deploymentSourceBound ? "Bound to deployment.json" : "Awaiting source evidence"} />
           <Stat k="GitHub main" v={source?.liveGitHubHead?.slice(0, 10) ?? missing}
             h={source?.liveGitHubHeadObservedAt ?? "No observation yet"} />
-          <Stat k="Inspection pin" v={SOURCE.reconciledHead.slice(0, 10)}
-            h={`Historical · ${SOURCE.reconciledHeadClass}`} />
+          <Stat k="Release pin" v={source?.buildPin?.slice(0, 10) ?? missing}
+            h={source ? `Build check · ${source.releasePinMatch}` : "Awaiting build evidence"} />
           <Stat k="Production" v="HOLD" h="Runtime verification required" />
         </div>
         <p className="text-xs text-muted">
           {source && <>Checked {source.checkedAt}. </>}
-          GitHub observations can be reused for 90 seconds.{" "}
+          GitHub observations expire after 90 seconds.{" "}
+          <span>Historical inspection pin {SOURCE.reconciledHead.slice(0, 10)} · {SOURCE.reconciledHeadClass}.</span>{" "}
           <a className="underline" href="/api/source">Open source evidence</a>
         </p>
       </section>

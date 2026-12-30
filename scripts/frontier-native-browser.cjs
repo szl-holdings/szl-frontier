@@ -210,6 +210,7 @@ async function contextPage(browser, options = {}, failCorpus = false) {
     const observed = await standalone.json();
     assert.equal(observed.productionAuthorization, false);
     assert.equal(observed.headMatch, 'UNAVAILABLE');
+    assert.equal(observed.releasePinMatch, 'UNAVAILABLE');
     const sha = 'd'.repeat(40);
     const example = {
       ...observed, deploymentSourceRevision: sha, deploymentSourceBound: true,
@@ -227,6 +228,9 @@ async function contextPage(browser, options = {}, failCorpus = false) {
     check('source comparison shows two matching revisions while keeping HOLD',
       await comparison.getByText(sha.slice(0, 10), { exact: true }).count() === 2 &&
       await comparison.getByText('HOLD', { exact: true }).isVisible());
+    check('preview keeps the unconfirmed release separate from history',
+      await comparison.getByText('Build check · UNAVAILABLE').isVisible() &&
+      await comparison.getByText(/Historical inspection pin/).isVisible());
     check('source comparison fits a narrow display', await comparison.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
     offline = true;
     await comparison.getByRole('button', { name: 'Refresh source' }).click();

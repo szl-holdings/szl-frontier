@@ -9,6 +9,11 @@ COPY package.json package-lock.json ./
 RUN npm ci --ignore-scripts
 
 COPY . .
+# Hugging Face supplies public variables as Docker build arguments. Keep
+# provider credentials and operator bindings out of the browser bundle.
+ARG VITE_AUTH_ENABLED=false
+RUN test "$VITE_AUTH_ENABLED" = "true" || test "$VITE_AUTH_ENABLED" = "false"
+ENV VITE_AUTH_ENABLED=${VITE_AUTH_ENABLED}
 RUN npm run typecheck && npm run build
 
 # Vite compiles its config into node_modules/.vite-temp when preview starts.
