@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { hasLoginSchema, hostedLoginConfigured, loginRoute } from "./operator-entry.ts";
 import {
   requestAuthPolicy,
   resolveFederation,
@@ -245,5 +246,53 @@ describe("server.ts wiring", () => {
 
   it("does not pass a baked-in preview client secret into resolveFederation", () => {
     assert.doesNotMatch(source, /PREVIEW_CLIENT_SECRET/);
+  });
+});
+
+describe("hosted operator sign-in", () => {
+  it("requires the deployed broker, matching HTTPS origin, persistent key, database and operator", () => {
+    const env = { BETTER_AUTH_URL: DEPLOYED_URL, BETTER_AUTH_SECRET: "x".repeat(32) };
+    const enabled = (change = {}) => hostedLoginConfigured("deployed", DEPLOYED_URL, { ...env, ...change }, "neon", true);
+    assert.equal(enabled(), true);
+    for (const mode of ["disabled", "refused", "preview"] as const) {
+      assert.equal(hostedLoginConfigured(mode, DEPLOYED_URL, env, "neon", true), false);
+    }
+    assert.equal(hostedLoginConfigured("deployed", DEPLOYED_URL, env, "pglite", true), false);
+    assert.equal(hostedLoginConfigured("deployed", DEPLOYED_URL, env, "neon", false), false);
+    assert.equal(enabled({ BETTER_AUTH_SECRET: "short" }), false);
+    assert.equal(enabled({ GROK_AUTH_ISSUER: "http://example.test" }), false);
+    for (const value of ["", "bad", "http://app.example.test", DEPLOYED_URL + "/other", "https://other.example.test"]) {
+      assert.equal(enabled({ BETTER_AUTH_URL: value }), false);
+    }
+  });
+
+  it("routes only the operator entry, session, sign-out and configured broker flow", () => {
+    assert.equal(loginRoute("GET", "/api/auth/operator-entry"), "entry");
+    for (const path of ["get-session", "callback/grok-google", "callback/grok-x"]) {
+      assert.equal(loginRoute("GET", "/api/auth/" + path), "broker");
+      assert.equal(loginRoute("POST", "/api/auth/" + path), null);
+    }
+    for (const path of ["sign-in/social", "sign-out"]) {
+      assert.equal(loginRoute("POST", "/api/auth/" + path), "broker");
+      assert.equal(loginRoute("GET", "/api/auth/" + path), null);
+    }
+    assert.equal(loginRoute("GET", "/api/auth/callback/other"), null);
+    assert.equal(loginRoute("POST", "/api/auth/sign-up/email"), null);
+  });
+
+  it("keeps the optional auth tables opt-in and refuses an incomplete schema", async () => {
+    const { PGlite } = await import("@electric-sql/pglite");
+    const pg = new PGlite();
+    try {
+      await pg.waitReady;
+      const sql = { query: (query: string) => pg.query(query) };
+      assert.equal(await hasLoginSchema(sql), false);
+      await pg.exec(readFileSync(new URL("../../../migrations/auth/0001_auth.sql", import.meta.url), "utf8"));
+      assert.equal(await hasLoginSchema(sql), true);
+      await pg.exec('alter table "session" rename column "expiresAt" to "other"');
+      assert.equal(await hasLoginSchema(sql), false);
+    } finally {
+      await pg.close();
+    }
   });
 });
