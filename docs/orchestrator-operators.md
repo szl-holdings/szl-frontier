@@ -13,6 +13,16 @@ Removing an address or its binding revokes access on subsequent requests after t
 
 This gate grants no deployment or release authority. Model admission and the call budget remain separate.
 
+## Signing in from Agent mesh
+
+The **Operator sign-in** link opens `/login`. Check `/api/auth/operator-entry` for a single availability flag. This endpoint returns no identities, account counts or configuration values. Availability checks deployment prerequisites. It does not confirm a successful sign-in or an authorized Runs request.
+
+The runtime defaults to disabled. A deployment using the broker needs `VITE_AUTH_ENABLED=true`, `GROK_AUTH_CLIENT_ID` and `GROK_AUTH_CLIENT_SECRET`. First provision the application account through the trusted identity administrator and confirm its stable user ID before binding it. A placeholder ID cannot grant access. Signing out remains available if the operator list is cleared and the broker and storage are still configured.
+
+The broker requires an HTTPS `BETTER_AUTH_URL` matching the browser origin, enabled federation, the per-app broker client pair, a persistent `BETTER_AUTH_SECRET` of at least 32 characters, PostgreSQL and a configured operator. Register the callbacks `/api/auth/callback/grok-google` and `/api/auth/callback/grok-x` on the same origin. Review the provider and linking policy before enabling either route. The application does not create operator bindings through sign-in.
+
+Provision the optional schema from `migrations/auth/0001_auth.sql` through the deployment's migration process. The availability check validates columns without fetching rows or applying migrations. A preview, a missing schema, or an unconfigured deployment offers no provider buttons. After signing in, the browser returns to `/mesh` and the server checks the session against the operator list again. Model admission is independent.
+
 ## Reading proposal evidence
 
 The Runs API compares a closed review against its stored task, target repository, ordered plan, step text, model roles, reviewer reasons, outcome and attempt count. The list and detail return the same `evidence` field. A match confirms internal consistency only. A caller needs independent evidence for provider execution, deployment or production use.
