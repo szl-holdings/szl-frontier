@@ -1,5 +1,7 @@
 # Agent mesh operator access
 
+For one task on a private host, see [Solo review](frontier-solo.md). Its files and account are separate from this web application.
+
 The server checks the application account ID and email returned by its session resolver on every request. The configured pair must match one entry. The email must also be on the existing operator list. The check covers creating, reading, listing and cancelling runs.
 
 ## Deployment configuration
