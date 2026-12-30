@@ -11,7 +11,7 @@ import type { OllamaRequest, OllamaResult } from "../../ai/ollama-client.ts";
 import { isPersistableText } from "../../persistable-text.ts";
 import { consumeCall, issueEvaluationLease, LeaseError } from "../leases.ts";
 import { sha256Hex, stableCanonical, type ReceiptKind } from "../receipt-envelope.ts";
-import { chainReceipt, REQUEST_VERSION, DEFAULT_PLANNER_MODEL, DEFAULT_REVIEWER_MODEL, planRequest, workerRequest, reviewRequest, type ChainLink } from "./receipt-chain.ts";
+import { chainReceipt, hasReviewReasons, REQUEST_VERSION, DEFAULT_PLANNER_MODEL, DEFAULT_REVIEWER_MODEL, planRequest, workerRequest, reviewRequest, type ChainLink } from "./receipt-chain.ts";
 import {
   parsePlan,
   parseVerdict,
@@ -287,6 +287,7 @@ export async function executeRun(deps: EngineDeps, runId: string): Promise<void>
     const reviewed = await call(reviewRequest(reviewer, first.task, steps));
     const verdict = parseVerdict(reviewed.text);
     if (!verdict.ok) throw new RunFailure(verdict.code);
+    if (!hasReviewReasons(verdict.reasons)) throw new RunFailure("REVIEW_UNPARSEABLE");
     await receipt("orchestrator-review", {
       model: reviewer,
       verdict: verdict.verdict,
