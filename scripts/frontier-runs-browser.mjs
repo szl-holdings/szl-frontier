@@ -56,7 +56,8 @@ export async function exerciseRuns({ page, origin, check, out }) {
         assert.equal(url, env.OLLAMA_BASE_URL + "/api/chat");
         const { model } = JSON.parse(init.body);
         const content = replies[models.push(model) - 1];
-        return Response.json({ model, message: { role: "assistant", content }, done: true, done_reason: "stop" });
+        return Response.json({ model, message: { role: "assistant", content },
+          prompt_eval_count: 10, eval_count: models.length, done: true, done_reason: "stop" });
       },
     }),
   };
@@ -110,6 +111,9 @@ export async function exerciseRuns({ page, origin, check, out }) {
   await verified.waitFor();
   const output = page.getByText(proposal, { exact: true });
   await output.waitFor();
+  const total = page.getByRole("row", { name: "Accepted tokens 36" });
+  await total.waitFor();
+  check("all three accepted replies contribute to the displayed token total", await total.count() === 1);
   await verified.scrollIntoViewIfNeeded();
   await page.screenshot({ path: out + "/runs-synthetic.png" });
   check("proposal retry reuses the request ID and schedules just once", ids[0] === ids[1] && scheduled.length === 1);
@@ -133,7 +137,7 @@ export async function exerciseRuns({ page, origin, check, out }) {
   detailStatus = 503;
   await byButton("Refresh runs").click();
   await page.getByText(/The server reply was not recognised/).waitFor();
-  check("a failed detail read clears previous output and evidence", !await output.count() && !await verified.count());
+  check("a failed detail read clears previous output and evidence", !await output.count() && !await verified.count() && !await total.count());
   await byButton("Cancel run").click();
   await page.getByText("Cancelled", { exact: true }).waitFor();
   await byButton("Hide details").waitFor();

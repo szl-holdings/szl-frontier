@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { sameSnapshot, pollDelay, stageUsage, type RunDetail, isActiveState, readRunEnvelope, refusalMessage, stateBadge, stepNote } from "./run-view.ts";
+import { sameSnapshot, pollDelay, stageUsage, totalTokens, type RunDetail, isActiveState, readRunEnvelope, refusalMessage, stateBadge, stepNote } from "./run-view.ts";
 
 const envelope = (extra: Record<string, unknown>) => ({ schema: "szl.frontier.orchestrator-run/v1", productionAuthorization: false, authority: "NONE", ...extra });
 
@@ -119,4 +119,19 @@ test("transient refresh failures back off and recover even with an empty list", 
   assert.equal(pollDelay(2, true), 6000);
   assert.equal(pollDelay(40, false), 30000);
   assert.equal(pollDelay(0, true), 3000);
+});
+
+test("accepted token totals require complete safe counters and preserve measured zero", () => {
+  const zero = { inputTokens: 0, outputTokens: 0 };
+  assert.equal(totalTokens([]), null);
+  assert.equal(totalTokens([zero]), 0);
+  assert.equal(totalTokens([{ inputTokens: 2, outputTokens: 3 }, zero, { inputTokens: 5, outputTokens: 7 }]), 17);
+  for (const bad of [null, undefined, true, "5", -1, 0.5, Infinity, NaN, Number.MAX_SAFE_INTEGER + 1]) {
+    for (const key of ["inputTokens", "outputTokens"]) {
+      assert.equal(totalTokens([zero, { ...zero, [key]: bad }]), null);
+    }
+  }
+  const max = { inputTokens: Number.MAX_SAFE_INTEGER, outputTokens: 0 };
+  assert.equal(totalTokens([max]), Number.MAX_SAFE_INTEGER);
+  assert.equal(totalTokens([max, { inputTokens: 0, outputTokens: 1 }]), null);
 });

@@ -13,6 +13,7 @@ import {
   pollDelay,
   evidenceLabel,
   stageUsage,
+  totalTokens,
   stepNote,
   type RunDetail,
   type RunEnvelope,
@@ -344,6 +345,7 @@ export function OrchestratorRunsPanel() {
 function RunDetails({ detail }: { detail: RunDetail | null }) {
   if (!detail) return <p className="mt-3 text-sm text-muted">Loading details</p>;
   const usage = stageUsage(detail);
+  const total = usage && totalTokens(usage);
   return (
     <div className="mt-3 space-y-3 border-t border-border pt-3">
       {!detail.chain.ok || detail.evidence === "MISMATCH" ? (
@@ -398,10 +400,16 @@ function RunDetails({ detail }: { detail: RunDetail | null }) {
                   </tr>
                 ))}
               </tbody>
+              <tfoot>
+                <tr className="border-t border-border font-semibold">
+                  <th scope="row" colSpan={3} className="py-2 text-left">Accepted tokens</th>
+                  <td colSpan={2}>{total === null ? "Unavailable" : total.toLocaleString("en-US")}</td>
+                </tr>
+              </tfoot>
             </table>
           </div>
           <p className="text-xs text-muted">
-            Time includes retries. Token counts cover only the accepted response.
+            Time includes retries. The total combines input and output tokens for accepted responses only.
             A dash means the count or time is unavailable. Billing remains unverified.
           </p>
         </div>
