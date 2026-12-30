@@ -43,7 +43,10 @@ them. Its verdict is advisory. A disagreement or abstention can still carry
 valid usage observations.
 
 Attempts include retries and must add up to the run's recorded calls.
-Time covers the client call including waits. Input and output tokens come
+The Model calls row counts attempts beyond the first for each stage.
+It sums client time across stages in milliseconds, including retry waits.
+It excludes scheduling and storage between calls. A missing duration hides
+the time total without discarding the observed retry count. Input and output tokens come
 from the accepted response's `prompt_eval_count` and `eval_count`.
 A missing or invalid count appears as a dash. Older receipts have no token
 counters. An earlier failed attempt might have consumed tokens, so these

@@ -47,14 +47,19 @@ export async function exerciseRuns({ page, origin, check, out }) {
     JSON.stringify({ verdict: "AGREE", reasons: ["Both endpoints covered."] }),
   ];
   const models = [], ids = [], scheduled = [];
+  let clockMs = 0, attempts = 0;
   const engine = {
     store: createMemoryStore(), now: Date.now, newId: () => crypto.randomUUID(),
     admission: () => ollamaAdmission(env),
     complete: (req, beforeAttempt) => completeOllama(req, {
-      env, beforeAttempt,
+      env, beforeAttempt, now: () => clockMs,
+      sleep: async ms => { clockMs += ms; },
       fetch: async (url, init) => {
         assert.equal(url, env.OLLAMA_BASE_URL + "/api/chat");
         const { model } = JSON.parse(init.body);
+        // One transient plan failure, four 25 ms requests and a one-second wait.
+        clockMs += 25;
+        if (++attempts === 1) return new Response(null, { status: 503, headers: { "Retry-After": "1" } });
         const content = replies[models.push(model) - 1];
         return Response.json({ model, message: { role: "assistant", content },
           prompt_eval_count: 10, eval_count: models.length, done: true, done_reason: "stop" });
@@ -113,6 +118,9 @@ export async function exerciseRuns({ page, origin, check, out }) {
   await output.waitFor();
   const total = page.getByRole("row", { name: "Accepted tokens 36" });
   await total.waitFor();
+  assert.equal(attempts, 4);
+  const calls = page.getByRole("row", { name: "Model calls 1 retry 1,100 ms" });
+  check("client time includes the provider wait once across all three stages", await calls.count() === 1);
   check("all three accepted replies contribute to the displayed token total", await total.count() === 1);
   await verified.scrollIntoViewIfNeeded();
   await page.screenshot({ path: out + "/runs-synthetic.png" });

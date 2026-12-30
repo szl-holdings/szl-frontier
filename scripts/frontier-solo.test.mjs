@@ -57,6 +57,9 @@ for (const [verdict, state] of [["AGREE", "PROPOSED"], ["DISAGREE", "DISPUTED"],
     assert.equal(view.catalog, "ALL_STAGES");
     assert.equal(view.usage.length, 3);
     assert.equal(view.totalTokens, 36);
+    assert.deepEqual(view.timing, {
+      retries: 0, timeMs: view.usage.reduce((sum, row) => sum + row.latencyMs, 0),
+    });
     assert.equal(view.steps.length, 1);
     assert.equal(view.steps[0].output, proposal);
     assert.equal(view.steps[0].executed, false);

@@ -23,6 +23,8 @@ printf '%s\n' 'One code step. Draft a TypeScript median function for a nonempty 
 
 Use a new filename per task. The CLI reserves it exclusively with mode 0600 before the first generation. It sends at most three attempts with no retries, starting with a plan, followed by one answer and a review. Each goes to the existing loopback daemon at port 11434. A multi-step plan ends the run after the first response. No provider key is read from the application or forwarded to the daemon.
 
+The result includes `timing.retries` and `timing.timeMs` from the same accounting function as the operator panel. This sums serial client call times, excluding catalog checks and file operations. Missing durations remain unknown.
+
 Save the printed `anchor` and `fileSha256` independently. The private file includes the task, answer, review and receipts. Keep it out of version control. An interruption can leave an empty or partial file. A provider may have processed a request even if the reply was lost. Review the outcome before starting another task.
 
 ## Reopen without generation

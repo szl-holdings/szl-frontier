@@ -10,7 +10,7 @@ import {
   DEFAULT_PLANNER_MODEL, DEFAULT_REVIEWER_MODEL, MAX_TASK_CHARS, executeRun, startRun,
 } from "../src/lib/frontier/orchestrator/engine.ts";
 import { reviewEvidence, verifyChain } from "../src/lib/frontier/orchestrator/receipt-chain.ts";
-import { stageUsage, totalTokens } from "../src/lib/frontier/orchestrator/run-view.ts";
+import { stageTotals, stageUsage, totalTokens } from "../src/lib/frontier/orchestrator/run-view.ts";
 import { createMemoryStore } from "../src/lib/frontier/orchestrator/store.ts";
 import { parsePlan } from "../src/lib/frontier/orchestrator/parse.ts";
 import { isPersistableText } from "../src/lib/persistable-text.ts";
@@ -148,7 +148,9 @@ export async function inspectSolo(record, expectedAnchor) {
   const usage = stageUsage({ ...run, steps, chain, evidence, latestReceipt: anchor, callsUsed: run.lease.callsUsed });
   requireCheck(usage && run.receipts.slice(0, 3).every(r =>
     r.payload.body.completion.transport === "loopback"), "INVALID_USAGE");
-  return { ...HOLD, anchor, evidence, catalog: legacy ? "PREFLIGHT_ONLY" : "ALL_STAGES", state: run.state, verdict: run.verdict,
+  const timing = stageTotals(usage);
+  requireCheck(timing?.retries === 0, "INVALID_USAGE");
+  return { ...HOLD, anchor, evidence, timing, catalog: legacy ? "PREFLIGHT_ONLY" : "ALL_STAGES", state: run.state, verdict: run.verdict,
     reasons: run.reviewReasons, task: run.task, usage, totalTokens: totalTokens(usage),
     steps: steps.map(({ kind, instruction, output }) => ({ kind, instruction, output, executed: false })) };
 }
@@ -194,7 +196,7 @@ export async function soloCommand(args, input, fetchImpl = fetch) {
     const summary = { ...HOLD, state: run.state, calls: run.lease.callsUsed, anchor, fileSha256: await sha256Hex(text) };
     if (run.state === "FAILED") return { ...summary, failureCode: record.stopCode ?? run.failureCode, evidence: "INCOMPLETE" };
     const view = await inspectSolo(record, anchor);
-    return { ...summary, catalog: view.catalog, evidence: view.evidence, verdict: view.verdict, totalTokens: view.totalTokens };
+    return { ...summary, timing: view.timing, catalog: view.catalog, evidence: view.evidence, verdict: view.verdict, totalTokens: view.totalTokens };
   } finally { await file.close(); }
 }
 
