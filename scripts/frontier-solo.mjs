@@ -2,6 +2,7 @@
 // A one-shot evaluation on a private host. No HTTP server, application
 // session, database, repository access, model downloads or code execution.
 import { open } from "node:fs/promises";
+import { constants, createReadStream } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { completeOllama, ollamaAdmission } from "../src/lib/ai/ollama-client.ts";
 import { sha256Hex } from "../src/lib/frontier/receipt-envelope.ts";
@@ -128,12 +129,9 @@ export async function soloCommand(args, input, fetchImpl = fetch) {
     return { ...HOLD, tags: await checkModels(fetchImpl), calls: 0 };
   }
   if (action === "verify" && args.length === 4 && digest(option) && digest(args[3])) {
-    const file = await open(path, "r");
-    try {
-      const text = await readLimited(file.createReadStream({ autoClose: false }), 524288);
-      requireCheck(await sha256Hex(text) === args[3], "FILE_MISMATCH");
-      return await inspectSolo(JSON.parse(text), option);
-    } finally { await file.close(); }
+    const text = await readLimited(createReadStream(path), 524288);
+    requireCheck(await sha256Hex(text) === args[3], "FILE_MISMATCH");
+    return await inspectSolo(JSON.parse(text), option);
   }
   requireCheck(action === "run" && args.length === 3 && option === "--allow-cloud", "BAD_ARGUMENTS");
   const task = (await readLimited(input, 4 * MAX_TASK_CHARS)).replace(/^\uFEFF/, "");
@@ -141,12 +139,14 @@ export async function soloCommand(args, input, fetchImpl = fetch) {
   const tags = await checkModels(fetchImpl);
   // Reserve a new, private file before the first billed attempt. A crash can
   // leave an empty reservation. A repeated invocation cannot overwrite it.
-  const file = await open(path, "wx", 0o600);
+  // Request synchronous writes when opening the file. Node's permission
+  // model disallows a separate fsync call even for a writable file.
+  const { O_WRONLY, O_CREAT, O_EXCL, O_SYNC } = constants;
+  const file = await open(path, O_WRONLY | O_CREAT | O_EXCL | O_SYNC, 0o600);
   try {
     const record = await runSolo(task, { allowCloud: true, fetchImpl });
     const text = JSON.stringify({ ...record, tags }) + "\n";
     await file.writeFile(text);
-    await file.sync();
     const { run } = record;
     const anchor = run.receipts.at(-1)?.digestSha256;
     const summary = { ...HOLD, state: run.state, calls: run.lease.callsUsed, anchor, fileSha256: await sha256Hex(text) };
