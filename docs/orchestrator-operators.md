@@ -55,3 +55,20 @@ The executor runs inside the app process. A restart can interrupt a run. After m
 If a create response is lost, retry the same task from the same open panel. The browser reuses its request ID. After a reload or sign-in change, inspect the list before submitting again. A request reservation can use part of the call budget even if cancellation prevents dispatch. An already dispatched provider request may finish, but it cannot overwrite a cancelled or expired run.
 
 Hidden tabs stop reading. Returning to the panel checks the signed-in operator again. A changed account clears the draft and retry ID. A list failure hides stale results. A detail failure leaves the other runs and their cancellation controls available. After access is denied, use **Refresh runs** to check access again.
+
+## How to interpret a proposal review
+
+The task sets the acceptance criteria. Kimi can draft a test or code change.
+Its plan may suggest how to approach the task. A suggestion cannot add a
+requirement for the operator. The worker receives text and has no repository
+checkout or execution tool. Nemotron sees the original task, the proposed
+steps, the outputs and the limits on what the worker could do.
+
+For example, a request to propose a test can be satisfied by a correct test
+draft. A request to run that test still needs a measured result. Keep a real
+disagreement or abstention on the record. Each new verdict needs at least one
+nonblank reason. If the reviewer supplies empty reasons, the run fails.
+
+Version 3 records the request format in the plan receipt. Earlier bound records
+retain their original request bytes for verification. A matched review checks
+internal consistency. Code remains unexecuted even when the reviewer agrees.
