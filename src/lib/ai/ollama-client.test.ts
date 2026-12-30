@@ -272,3 +272,25 @@ test("a permitted wait that reaches the deadline cannot reserve another attempt"
   assert.equal(result.code, "DEADLINE");
   assert.deepEqual([h.calls.length, charges, waits], [2, 2, [250]]);
 });
+
+test("usage covers the accepted response only and never records unvalidated provider text", async () => {
+  for (const [input, output, expected] of [
+    [0, 42, [0, 42]], [undefined, undefined, [null, null]],
+    ["PRIVATE_SENTINEL", -1, [null, null]], [true, 1.25, [null, null]],
+    [Number.MAX_SAFE_INTEGER + 1, 4, [null, 4]],
+  ] as const) {
+    const h = harness([
+      () => json(503, { prompt_eval_count: 50, eval_count: 9 }),
+      () => json(200, {
+        model: req.model, message: { role: "assistant", content: ANSWER },
+        done: true, done_reason: "stop", prompt_eval_count: input, eval_count: output,
+      }),
+    ]);
+    const result = await completeOllama(req, h.deps);
+    assert.ok(result.ok);
+    const row = result.receipt.payload;
+    assert.equal(row.attempts, 2);
+    assert.deepEqual([row.inputTokens, row.outputTokens], expected);
+    assert.doesNotMatch(JSON.stringify(row), /PRIVATE_SENTINEL/);
+  }
+});

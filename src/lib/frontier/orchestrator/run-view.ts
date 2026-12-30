@@ -31,9 +31,57 @@ export type RunStep = {
 };
 export type RunDetail = RunSummary & {
   steps: RunStep[];
-  receipts: { kind: string; digestSha256: string }[];
+  receipts: {
+    kind: string;
+    digestSha256: string;
+    payload?: { body?: { completion?: Record<string, unknown> } };
+  }[];
   chain: { ok: boolean };
 };
+type StageUsage = {
+  stage: string;
+  worker: "Kimi K3.1 Pro" | "Nemotron 3.5 Super";
+  attempts: number;
+  latencyMs: number | null;
+  inputTokens: number | null;
+  outputTokens: number | null;
+};
+
+function count(value: unknown): number | null {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+/** Derive accounting exclusively from the server's matched detail snapshot.
+ * A partial run can reserve attempts without returning completion metadata.
+ * Do not report an apparent zero or partial total for such a run. */
+export function stageUsage(detail: RunDetail): StageUsage[] | null {
+  if (detail.evidence !== "MATCHED" || !detail.chain.ok || !detail.steps.length ||
+      detail.receipts.length !== detail.steps.length + 3 ||
+      detail.receipts.at(-1)?.kind !== "orchestrator-close" ||
+      detail.receipts.at(-1)?.digestSha256 !== detail.latestReceipt) return null;
+  const rows: StageUsage[] = [];
+  let attempts = 0;
+  for (const [index, link] of detail.receipts.slice(0, -1).entries()) {
+    const review = index === detail.steps.length + 1;
+    const step = detail.steps[index - 1];
+    const stage = review ? "Review" : index === 0 ? "Plan" : step.kind === "code" ? "Proposal" : "Analysis";
+    const model = review ? "nemotron-3.5-super" : "kimi-k3.1-pro";
+    const c = link.payload?.body?.completion;
+    if (link.kind !== `orchestrator-${stage.toLowerCase()}` || !c ||
+        (c.model !== model && c.model !== model + ":cloud")) return null;
+    const calls = count(c.attempts);
+    if (!calls || !Number.isSafeInteger(attempts + calls)) return null;
+    attempts += calls;
+    rows.push({
+      stage: index === 0 || review ? stage : `${index}. ${stage}`,
+      worker: review ? "Nemotron 3.5 Super" : "Kimi K3.1 Pro",
+      attempts: calls, latencyMs: count(c.latencyMs),
+      inputTokens: count(c.inputTokens), outputTokens: count(c.outputTokens),
+    });
+  }
+  return attempts === detail.callsUsed ? rows : null;
+}
+
 export type RunEnvelope = { scope?: string; canStart?: boolean; error?: string; run?: RunDetail; runs?: RunSummary[] };
 
 /** Accept a server reply only when it carries the non-authorizing envelope. */

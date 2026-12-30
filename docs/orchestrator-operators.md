@@ -23,6 +23,25 @@ The Runs API compares a closed review against its stored task, target repository
 
 The sender and verifier use the same request serialization. Version 2 requests direct Kimi answers within the original token limits. Earlier bound runs still verify against the original request bytes. Truncated answers cannot pass review. For each stage the server checks the recorded request hash against the reconstructed input, including the exact transcript reviewed by Nemotron. A worker result must also match the recorded response hash. Planner and reviewer replies are parsed into structured fields. Their original response text is not retained, so this check cannot independently reconstruct those two raw responses. Receipts remain unsigned and give no authority to run a proposal.
 
+## Reading model work by stage
+
+Expand a run with matched evidence to see the plan, each numbered step and
+the review. Kimi plans and drafts. Nemotron sees those drafts before judging
+them. Its verdict is advisory. A disagreement or abstention can still carry
+valid usage observations.
+
+Attempts include retries and must add up to the run's recorded calls.
+Time covers the client call including waits. Input and output tokens come
+from the accepted response's `prompt_eval_count` and `eval_count`.
+A missing or invalid count appears as a dash. Older receipts have no token
+counters. An earlier failed attempt might have consumed tokens, so these
+figures cannot establish a bill. Incomplete runs and inconsistent receipts
+have no stage table. Opening the table does not request another completion.
+
+This separates outcomes from resources as in
+[NVIDIA ToolOrchestra](https://research.nvidia.com/labs/lpr/ToolOrchestra/).
+The counter meanings follow the [Ollama chat API](https://docs.ollama.com/api/chat).
+
 ## Provider waits and saved text
 
 For a 429 or 5xx response, the model client honors a retry interval up to 20 seconds if the next attempt fits within the remaining time. It accepts seconds (including fractions rounded up to milliseconds) or a standard GMT date such as `Mon, 28 Dec 2026 12:00:00 GMT`. Without a retry header it uses the existing backoff. An excessive, malformed or ambiguous interval ends the run before another call is reserved. The Runs panel shows the reason. While model requests are enabled, the same operator can replay the original request ID, task and target to retrieve the saved outcome.

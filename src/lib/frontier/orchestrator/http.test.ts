@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { boundedJson } from "../../actions/bounded-json.ts";
 import { completeOllama, ollamaAdmission, type OllamaResult } from "../../ai/ollama-client.ts";
-import { evidenceLabel, readRunEnvelope, reviewBadge, stateBadge } from "./run-view.ts";
+import { evidenceLabel, readRunEnvelope, reviewBadge, stageUsage, stateBadge } from "./run-view.ts";
 import { createMemoryStore } from "./store.ts";
 import { STALE_AFTER_MS, executeRun, type EngineDeps } from "./engine.ts";
 import { RUN_SCHEMA, guarded, handleCancel, handleCreate, handleGet, handleList, type HttpDeps } from "./http.ts";
@@ -276,7 +276,11 @@ test("a retried code request keeps one reviewed proposal from the chat client to
         assert.equal(transcript.steps[0].output, proposal);
         assert.equal(transcript.steps[0].executed, false);
       }
-      return Response.json({ model, message: { role: "assistant", content: replies[index] }, done: true, done_reason: "stop" });
+      return Response.json({
+        model, message: { role: "assistant", content: replies[index] },
+        prompt_eval_count: 100 + index, eval_count: index === 2 ? undefined : 20 + index,
+        done: true, done_reason: "stop",
+      });
     },
   });
   assert.equal((await handleCreate(h.deps, request)).status, 202);
@@ -300,6 +304,20 @@ test("a retried code request keeps one reviewed proposal from the chat client to
   assert.match(evidenceLabel(run), /Unsigned/);
   assert.equal(run.receipts.length, 4);
   assert.equal(JSON.stringify(run.receipts).includes(proposal), false);
+  const usage = stageUsage(run);
+  assert.ok(usage);
+  assert.deepEqual(usage.map(({stage, worker, attempts, inputTokens, outputTokens}) =>
+    [stage, worker, attempts, inputTokens, outputTokens]), [
+    ["Plan", "Kimi K3.1 Pro", 1, 100, 20],
+    ["1. Proposal", "Kimi K3.1 Pro", 1, 101, 21],
+    ["Review", "Nemotron 3.5 Super", 1, 102, null],
+  ]);
+  assert.ok(usage.every(row => row.latencyMs !== null && row.latencyMs >= 0));
+  assert.equal(stageUsage({...run, callsUsed: 4}), null);
+  assert.equal(stageUsage({...run, evidence: "INCOMPLETE"}), null);
+  assert.equal(stageUsage({...run, evidence: "MISMATCH"}), null);
+  assert.equal(stageUsage({...run, chain: {ok:false}}), null);
+  assert.equal(stageUsage({...run, latestReceipt: null}), null);
 });
 
 async function reviewed(verdict = "AGREE") {

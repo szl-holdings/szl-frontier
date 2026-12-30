@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { sameSnapshot, pollDelay, type RunDetail, isActiveState, readRunEnvelope, refusalMessage, stateBadge, stepNote } from "./run-view.ts";
+import { sameSnapshot, pollDelay, stageUsage, type RunDetail, isActiveState, readRunEnvelope, refusalMessage, stateBadge, stepNote } from "./run-view.ts";
 
 const envelope = (extra: Record<string, unknown>) => ({ schema: "szl.frontier.orchestrator-run/v1", productionAuthorization: false, authority: "NONE", ...extra });
 
@@ -76,6 +76,41 @@ test("an earlier proposal is never rendered under a refreshed mismatch or differ
   assert.equal(sameSnapshot({...run, latestReceipt:"b".repeat(64)}, run), false);
   assert.equal(sameSnapshot({...run, updatedAt:"later"}, run), false);
   assert.equal(sameSnapshot(run, null), false);
+});
+
+test("stage rows keep retry attempts, preserve zero and withhold unobserved usage", () => {
+  const link = (kind: string, model: string, attempts: number) => ({
+    kind, digestSha256: "a".repeat(64),
+    payload: { body: { completion: { model, attempts, latencyMs: 7 } } },
+  });
+  const run: RunDetail = {
+    id: "r", task: "review", target: "example", state: "DISPUTED", failureCode: null,
+    verdict: "ABSTAIN", reviewReasons: [], createdAt: "t", updatedAt: "t", callsUsed: 4,
+    maxCalls: 10, executed: false, chain: {ok:true}, evidence: "MATCHED", latestReceipt: "b".repeat(64),
+    steps: [{index:0, kind:"analysis", instruction:"inspect", state:"DONE", output:"answer", executed:false}],
+    receipts: [
+      link("orchestrator-plan", "kimi-k3.1-pro", 2),
+      link("orchestrator-analysis", "kimi-k3.1-pro:cloud", 1),
+      link("orchestrator-review", "nemotron-3.5-super", 1),
+      {kind:"orchestrator-close", digestSha256:"b".repeat(64)},
+    ],
+  };
+  const completion = run.receipts[1].payload!.body!.completion!;
+  Object.assign(completion, { inputTokens: 0, outputTokens: "PRIVATE_SENTINEL", latencyMs: -1 });
+  const rows = stageUsage(run);
+  assert.ok(rows);
+  assert.deepEqual(rows.map(r => r.attempts), [2, 1, 1]);
+  assert.deepEqual(rows.map(r => r.inputTokens), [null, 0, null]);
+  assert.deepEqual(rows.map(r => r.outputTokens), [null, null, null]);
+  assert.deepEqual(rows.map(r => r.latencyMs), [7, null, 7]);
+  assert.doesNotMatch(JSON.stringify(rows), /PRIVATE_SENTINEL/);
+  completion.model = "nemotron-3.5-super";
+  assert.equal(stageUsage(run), null);
+  completion.model = "kimi-k3.1-pro";
+  completion.attempts = true;
+  assert.equal(stageUsage(run), null);
+  delete run.receipts[1].payload;
+  assert.equal(stageUsage(run), null);
 });
 
 test("transient refresh failures back off and recover even with an empty list", () => {

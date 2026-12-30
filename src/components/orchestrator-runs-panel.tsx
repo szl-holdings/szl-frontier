@@ -12,6 +12,7 @@ import {
   sameSnapshot,
   pollDelay,
   evidenceLabel,
+  stageUsage,
   stepNote,
   type RunDetail,
   type RunEnvelope,
@@ -319,6 +320,7 @@ export function OrchestratorRunsPanel() {
 
 function RunDetails({ detail }: { detail: RunDetail | null }) {
   if (!detail) return <p className="mt-3 text-sm text-muted">Loading details</p>;
+  const usage = stageUsage(detail);
   return (
     <div className="mt-3 space-y-3 border-t border-border pt-3">
       {!detail.chain.ok || detail.evidence === "MISMATCH" ? (
@@ -345,6 +347,41 @@ function RunDetails({ detail }: { detail: RunDetail | null }) {
             );
           })}
         </ol>
+      )}
+      {usage && (
+        <div className="space-y-2">
+          <div className="overflow-x-auto">
+            <table className="w-full text-right text-xs tabular-nums">
+              <caption className="pb-2 text-left font-medium">Model work by stage</caption>
+              <thead className="text-subtle">
+                <tr>
+                  <th scope="col" className="text-left">Stage and model</th>
+                  <th scope="col" className="px-2">Attempts</th>
+                  <th scope="col" className="px-2">Time (ms)</th>
+                  <th scope="col" className="px-2">Input tokens</th>
+                  <th scope="col">Output tokens</th>
+                </tr>
+              </thead>
+              <tbody>
+                {usage.map(row => (
+                  <tr key={row.stage} className="border-t border-border">
+                    <th scope="row" className="py-2 text-left font-medium">
+                      {row.stage}<span className="block font-normal text-muted">{row.worker}</span>
+                    </th>
+                    <td className="px-2">{row.attempts}</td>
+                    <td className="px-2">{row.latencyMs ?? "—"}</td>
+                    <td className="px-2">{row.inputTokens ?? "—"}</td>
+                    <td>{row.outputTokens ?? "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <p className="text-xs text-muted">
+            Time includes retries. Token counts cover only the accepted response.
+            A dash means the count or time is unavailable. Billing remains unverified.
+          </p>
+        </div>
       )}
       {detail.chain.ok && detail.evidence !== "MISMATCH" && detail.verdict ? (
         <div className="text-sm">
