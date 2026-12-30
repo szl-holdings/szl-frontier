@@ -82,6 +82,21 @@ export function stageUsage(detail: RunDetail): StageUsage[] | null {
   return attempts === detail.callsUsed ? rows : null;
 }
 
+/** Token counts cover the accepted replies. Omit the entire total when a
+ * counter is absent or the sum cannot be represented exactly. */
+export function totalTokens(rows: readonly Pick<StageUsage, "inputTokens" | "outputTokens">[]): number | null {
+  if (!rows.length) return null;
+  let total = 0;
+  for (const row of rows) {
+    for (const counter of [row.inputTokens, row.outputTokens]) {
+      const value = count(counter);
+      if (value === null || !Number.isSafeInteger(total + value)) return null;
+      total += value;
+    }
+  }
+  return total;
+}
+
 export type RunEnvelope = { scope?: string; canStart?: boolean; error?: string; run?: RunDetail; runs?: RunSummary[] };
 
 /** Accept a server reply only when it carries the non-authorizing envelope. */
