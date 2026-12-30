@@ -22,7 +22,7 @@ import {
 const RUNS_URL = "/api/orchestrator/runs";
 const MAX_TASK_CHARS = 4_000;
 
-type Reply = { ok: true; data: RunEnvelope } | { ok: false; message: string; status: number };
+type Reply = { ok: true; data: RunEnvelope } | { ok: false; message: string; status: number; code?: string };
 
 async function call(url: string, init: RequestInit = {}): Promise<Reply> {
   try {
@@ -41,6 +41,7 @@ async function call(url: string, init: RequestInit = {}): Promise<Reply> {
       return {
         ok: false,
         status: response.status,
+        code: data?.error,
         message: data
           ? refusalMessage(response.status, data.error)
           : "The server reply was not recognised, so it was not shown.",
@@ -58,7 +59,7 @@ export function OrchestratorRunsPanel() {
   const [openId, setOpenId] = useState<string | null>(null);
   const [detail, setDetail] = useState<RunDetail | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [blocked, setBlocked] = useState<{ message: string; signedOut: boolean } | null>(null);
+  const [blocked, setBlocked] = useState<{ message: string; action: string | null } | null>(null);
   const [canStart, setCanStart] = useState<boolean | null>(null);
   const scope = useRef<string | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
@@ -69,10 +70,12 @@ export function OrchestratorRunsPanel() {
   const reload = () => setTick((n) => n + 1);
 
   const [readError, setReadError] = useState<string | null>(null);
-  function revoke(message: string, status?: number) {
+  function revoke(message: string, status?: number, code?: string) {
     scope.current = null;
     setDetailError(null);
-    setBlocked({ message, signedOut: status === 401 });
+    const action = status === 401 ? "Operator sign-in"
+      : status === 403 && code === "NOT_OPERATOR" ? "Use another account" : null;
+    setBlocked({ message, action });
     setCanStart(null);
     setTask("");
     submission.current = null;
@@ -96,10 +99,10 @@ export function OrchestratorRunsPanel() {
     function scheduleRead(delay: number | null) {
       if (active && !document.hidden && delay !== null) timer = setTimeout(load, delay);
     }
-    function unavailable(message: string, status: number, onlyDetail = false) {
+    function unavailable(message: string, status: number, onlyDetail = false, code?: string) {
       setDetail(null);
       if (status === 401 || status === 403) {
-        revoke(message, status);
+        revoke(message, status, code);
         return;
       }
       if (onlyDetail) setDetailError(message);
@@ -117,7 +120,7 @@ export function OrchestratorRunsPanel() {
       const { signal } = controller;
       const list = await call(RUNS_URL, { signal });
       if (!active || signal.aborted) return;
-      if (!list.ok) return unavailable(list.message, list.status);
+      if (!list.ok) return unavailable(list.message, list.status, false, list.code);
       if (!Array.isArray(list.data.runs) || !list.data.scope) return unavailable("Run list unavailable.", 0);
       if (scope.current && scope.current !== list.data.scope) {
         revoke("Your signed-in account changed. Refresh to load your runs.");
@@ -140,7 +143,7 @@ export function OrchestratorRunsPanel() {
             setNotice(one.message);
             return;
           }
-          return unavailable(one.message, one.status, true);
+          return unavailable(one.message, one.status, true, one.code);
         }
         const next = one.data.run ?? null;
         if (!sameSnapshot(row, next)) return unavailable("Run changed. Refreshing details.", 0, true);
@@ -183,7 +186,7 @@ export function OrchestratorRunsPanel() {
       body: JSON.stringify({ task, scope: scope.current, requestId: submission.current.id }),
     });
     setPending(false);
-    if (!created.ok && (created.status === 401 || created.status === 403)) return revoke(created.message, created.status);
+    if (!created.ok && (created.status === 401 || created.status === 403)) return revoke(created.message, created.status, created.code);
     if (!created.ok || !created.data.run) {
       setCanStart(null);
       setNotice(created.ok ? "Run not confirmed. Retry with the same task." : created.message);
@@ -197,9 +200,21 @@ export function OrchestratorRunsPanel() {
 
   async function cancel(id: string) {
     const cancelled = await call(`${RUNS_URL}/${encodeURIComponent(id)}`, { method: "DELETE" });
-    if (!cancelled.ok && (cancelled.status === 401 || cancelled.status === 403)) return revoke(cancelled.message, cancelled.status);
+    if (!cancelled.ok && (cancelled.status === 401 || cancelled.status === 403)) return revoke(cancelled.message, cancelled.status, cancelled.code);
     if (!cancelled.ok) setNotice(cancelled.message);
     reload();
+  }
+
+  async function leave() {
+    setPending(true);
+    try {
+      const { signOut } = await import("@/lib/auth/client");
+      await signOut("/mesh");
+    } catch {
+      setNotice("Sign-out was not confirmed. Please try again.");
+    } finally {
+      setPending(false);
+    }
   }
 
   function toggle(id: string) {
@@ -223,11 +238,16 @@ export function OrchestratorRunsPanel() {
         <Button size="sm" variant="secondary" onClick={() => { setBlocked(null); reload(); }}>
           Refresh runs
         </Button>
+        {!blocked && canStart !== null && (
+          <Button size="sm" variant="ghost" disabled={pending} onClick={() => void leave()}>
+            Sign out
+          </Button>
+        )}
         {blocked ? (
           <div className="space-y-3">
             <p role="status" className="text-sm text-muted">{blocked.message}</p>
-            {blocked.signedOut && (
-              <Button size="sm" asChild><a href="/login">Operator sign-in</a></Button>
+            {blocked.action && (
+              <Button size="sm" asChild><a href="/login">{blocked.action}</a></Button>
             )}
           </div>
         ) : (

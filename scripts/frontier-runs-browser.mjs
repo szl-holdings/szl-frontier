@@ -15,6 +15,11 @@ export async function exerciseRuns({ page, origin, check, out }) {
   // Use the real, unconfigured preview first. Then exercise provider rendering
   // with a synthetic readiness reply, without starting a sign-in or a session.
   const entry = origin + "/api/auth/operator-entry";
+  for (const path of ["/api/auth/error", "/api/auth/callback/grok-google"]) {
+    const result = await page.request.get(origin + path + "?error=example", { maxRedirects: 0 });
+    assert.equal(result.status(), 303);
+    assert.equal(new URL(result.headers().location, origin).href, origin + "/login?error=1");
+  }
   const status = await page.request.get(entry, { maxRedirects: 0 });
   assert.equal(status.status(), 200);
   assert.equal(status.headers()["cache-control"], "no-store");
@@ -140,6 +145,7 @@ export async function exerciseRuns({ page, origin, check, out }) {
   await byButton("Refresh runs").click();
   await page.getByText(/Your account is not on the operator list/).waitFor();
   assert.equal(await page.getByRole("link", { name: "Operator sign-in", exact: true }).count(), 0);
+  await page.getByRole("link", { name: "Use another account", exact: true }).waitFor();
   check("operator access loss clears saved runs", !await task.count() && !await output.count() && !await verified.count());
   detailStatus = 200;
   await byButton("Refresh runs").click();

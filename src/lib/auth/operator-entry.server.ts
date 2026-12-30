@@ -11,9 +11,18 @@ function reply(status: number, available = false) {
   });
 }
 
+function loginFailed() {
+  return new Response(null, {
+    status: 303,
+    headers: { location: "/login?error=1", "cache-control": "no-store", "referrer-policy": "no-referrer" },
+  });
+}
+
 export async function operatorEntry(request: Request): Promise<Response> {
   const { pathname, origin } = new URL(request.url);
   const route = loginRoute(request.method, pathname);
+  const callback = route === "broker" && pathname.startsWith("/api/auth/callback/");
+  if (request.method === "GET" && pathname === "/api/auth/error") return loginFailed();
   if (!route) return reply(404);
   try {
     assertSameSiteRequest();
@@ -23,12 +32,13 @@ export async function operatorEntry(request: Request): Promise<Response> {
   if (request.method === "POST" && request.headers.get("origin") !== origin) return reply(403);
   try {
     const configured = hostedLoginConfigured(authMode, origin, process.env, dbSource,
-      parseOperatorAllowlist(process.env).length > 0);
+      pathname === "/api/auth/sign-out" || parseOperatorAllowlist(process.env).length > 0);
     const available = configured && await hasLoginSchema(await getSql());
     if (route === "entry") return reply(200, available);
-    if (!available) return reply(503);
-    return await auth.handler(request);
+    if (!available) return callback ? loginFailed() : reply(503);
+    const response = await auth.handler(request);
+    return callback && response.status >= 400 ? loginFailed() : response;
   } catch {
-    return reply(503);
+    return callback ? loginFailed() : reply(503);
   }
 }
