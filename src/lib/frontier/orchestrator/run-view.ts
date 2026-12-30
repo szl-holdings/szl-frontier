@@ -82,6 +82,23 @@ export function stageUsage(detail: RunDetail): StageUsage[] | null {
   return attempts === detail.callsUsed ? rows : null;
 }
 
+/** Count attempts beyond the first for each model call. The client timer
+ * already includes retry waits. Never impute a duration for an old receipt. */
+export function stageTotals(rows: readonly Pick<StageUsage, "attempts" | "latencyMs">[]) {
+  if (!rows.length) return null;
+  let attempts = 0;
+  let timeMs: number | null = 0;
+  for (const row of rows) {
+    const n = count(row.attempts);
+    if (!n || !Number.isSafeInteger(attempts + n)) return null;
+    attempts += n;
+    const ms = count(row.latencyMs);
+    if (ms === null || timeMs === null || !Number.isSafeInteger(timeMs + ms)) timeMs = null;
+    else timeMs += ms;
+  }
+  return { retries: attempts - rows.length, timeMs };
+}
+
 /** Token counts cover the accepted replies. Omit the entire total when a
  * counter is absent or the sum cannot be represented exactly. */
 export function totalTokens(rows: readonly Pick<StageUsage, "inputTokens" | "outputTokens">[]): number | null {

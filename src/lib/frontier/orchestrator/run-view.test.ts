@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { sameSnapshot, pollDelay, stageUsage, totalTokens, type RunDetail, isActiveState, readRunEnvelope, refusalMessage, stateBadge, stepNote } from "./run-view.ts";
+import { sameSnapshot, pollDelay, stageTotals, stageUsage, totalTokens, type RunDetail, isActiveState, readRunEnvelope, refusalMessage, stateBadge, stepNote } from "./run-view.ts";
 
 const envelope = (extra: Record<string, unknown>) => ({ schema: "szl.frontier.orchestrator-run/v1", productionAuthorization: false, authority: "NONE", ...extra });
 
@@ -103,6 +103,7 @@ test("stage rows keep retry attempts, preserve zero and withhold unobserved usag
   assert.deepEqual(rows.map(r => r.inputTokens), [null, 0, null]);
   assert.deepEqual(rows.map(r => r.outputTokens), [null, null, null]);
   assert.deepEqual(rows.map(r => r.latencyMs), [7, null, 7]);
+  assert.deepEqual(stageTotals(rows), { retries: 1, timeMs: null });
   assert.doesNotMatch(JSON.stringify(rows), /PRIVATE_SENTINEL/);
   completion.model = "nemotron-3.5-super";
   assert.equal(stageUsage(run), null);
@@ -134,4 +135,23 @@ test("accepted token totals require complete safe counters and preserve measured
   const max = { inputTokens: Number.MAX_SAFE_INTEGER, outputTokens: 0 };
   assert.equal(totalTokens([max]), Number.MAX_SAFE_INTEGER);
   assert.equal(totalTokens([max, { inputTokens: 0, outputTokens: 1 }]), null);
+});
+
+test("retry counts and cumulative call time respect per-stage boundaries", () => {
+  const zero = { attempts: 1, latencyMs: 0 };
+  assert.equal(stageTotals([]), null);
+  assert.deepEqual(stageTotals([zero]), { retries: 0, timeMs: 0 });
+  assert.deepEqual(stageTotals([{ attempts: 3, latencyMs: 11 }, zero, { attempts: 2, latencyMs: 23 }]),
+    { retries: 3, timeMs: 34 });
+  const max = Number.MAX_SAFE_INTEGER;
+  assert.deepEqual(stageTotals([{ ...zero, latencyMs: max }, zero]), { retries: 0, timeMs: max });
+  assert.deepEqual(stageTotals([{ ...zero, latencyMs: max }, { attempts: 2, latencyMs: 1 }]),
+    { retries: 1, timeMs: null });
+  assert.equal(stageTotals([{ ...zero, attempts: max }, zero]), null);
+  assert.equal(stageTotals([{ ...zero, attempts: 0 }]), null);
+  for (const invalid of [null, undefined, true, "5", -1, 0.5, Infinity, NaN, max + 1]) {
+    const bad = { ...zero, ["latencyMs" as string]: invalid };
+    assert.deepEqual(stageTotals([zero, bad, zero]), { retries: 0, timeMs: null });
+    assert.equal(stageTotals([zero, { ...zero, ["attempts" as string]: invalid }]), null);
+  }
 });

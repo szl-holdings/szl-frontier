@@ -12,6 +12,7 @@ import {
   sameSnapshot,
   pollDelay,
   evidenceLabel,
+  stageTotals,
   stageUsage,
   totalTokens,
   stepNote,
@@ -346,6 +347,7 @@ function RunDetails({ detail }: { detail: RunDetail | null }) {
   if (!detail) return <p className="mt-3 text-sm text-muted">Loading details</p>;
   const usage = stageUsage(detail);
   const total = usage && totalTokens(usage);
+  const calls = usage && stageTotals(usage);
   return (
     <div className="mt-3 space-y-3 border-t border-border pt-3">
       {!detail.chain.ok || detail.evidence === "MISMATCH" ? (
@@ -401,6 +403,13 @@ function RunDetails({ detail }: { detail: RunDetail | null }) {
                 ))}
               </tbody>
               <tfoot>
+                {calls && (
+                  <tr className="border-t border-border">
+                    <th scope="row" colSpan={3} className="py-2 text-left font-medium">Model calls</th>
+                    <td className="px-2">{calls.retries} {calls.retries === 1 ? "retry" : "retries"}</td>
+                    <td>{calls.timeMs === null ? "—" : `${calls.timeMs.toLocaleString("en-US")} ms`}</td>
+                  </tr>
+                )}
                 <tr className="border-t border-border font-semibold">
                   <th scope="row" colSpan={3} className="py-2 text-left">Accepted tokens</th>
                   <td colSpan={2}>{total === null ? "Unavailable" : total.toLocaleString("en-US")}</td>
@@ -409,7 +418,8 @@ function RunDetails({ detail }: { detail: RunDetail | null }) {
             </table>
           </div>
           <p className="text-xs text-muted">
-            Time includes retries. The total combines input and output tokens for accepted responses only.
+            Call time includes retry waits and excludes work between stages.
+            Accepted tokens combine input and output for successful replies only.
             A dash means the count or time is unavailable. Billing remains unverified.
           </p>
         </div>
